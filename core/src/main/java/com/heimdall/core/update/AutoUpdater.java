@@ -121,6 +121,9 @@ public final class AutoUpdater {
     /** The {@link InstallOutcome#stamp()} of this updater's last restart install, or 0. */
     private volatile long autoInstall;
 
+    /** A lost swap whose restart install could not be undone yet because an install was running. */
+    private volatile Pending revertLater;
+
     /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
     private volatile String lastRefused = "";
 
@@ -229,6 +232,7 @@ public final class AutoUpdater {
             // Only while the restart install is still the one this updater made: an admin's own
             // /hd update since then (even of the same version) is theirs, and D94's fleet
             // switches never apply to it.
+            retryLostSwapRevert();
             String installed = service.installedForRestart();
             long ownInstall = autoInstall;
             if (!installed.isEmpty() && ownInstall > 0 && service.installCount() == ownInstall
@@ -401,6 +405,11 @@ public final class AutoUpdater {
         try {
             AutoUpdateMode current = mode.get();
             if (!current.swapsLive()) {
+                // The mode no longer swaps live: give the install back to the restart path, where
+                // a later block still withdraws it and a newer release can still be installed.
+                drop(held);
+                logger.info("Heimdall " + held.version + " is no longer swapped in live (the "
+                        + "automatic update mode changed); it loads on the next restart");
                 return false;
             }
             if (service.installCount() != held.stamp) {
@@ -413,7 +422,7 @@ public final class AutoUpdater {
             }
             FleetControls fleet = fleet();
             if (fleet.blocked(held.version)) {
-                UpdateService.Revert undone = service.revertInstallIf(held.target, held.stamp);
+                UpdateService.Revert undone = service.revertInstallIf(held.stamp);
                 if (undone == UpdateService.Revert.BUSY) {
                     return false;
                 }
@@ -421,6 +430,11 @@ public final class AutoUpdater {
                 if (undone == UpdateService.Revert.NOT_OURS) {
                     return false;
                 }
+                if (undone == UpdateService.Revert.DONE) {
+                    autoInstall = 0L;
+                }
+                // The restart withdrawal in afterCheck would otherwise report the same thing again.
+                reportedBlocked = held.version;
                 admins.tell("Heimdall withdrew " + held.version + " from automatic updates before it "
                         + "was swapped in. " + (undone == UpdateService.Revert.DONE
                                 ? "Its restart install was undone."
@@ -435,6 +449,10 @@ public final class AutoUpdater {
             }
             if (startedAs != null) {
                 // This core is itself a swap not yet confirmed; its record must stay untouched.
+                return false;
+            }
+            if (service.installing()) {
+                // An admin's /hd update is writing the jar; its stamp moves once it lands.
                 return false;
             }
             synchronized (pendingLock) {
@@ -497,13 +515,18 @@ public final class AutoUpdater {
     private void lostSwap(Pending asked) {
         state.clearAttempt(asked.version);
         state.markFailed(asked.version);
-        UpdateService.Revert undone = service.revertInstallIf(asked.target, asked.stamp);
+        UpdateService.Revert undone = service.revertInstallIf(asked.stamp);
         String running = service.currentVersion();
         String restart;
         if (undone == UpdateService.Revert.DONE) {
+            autoInstall = 0L;
             restart = "Its restart install was undone too, so a restart keeps " + running + ". ";
         } else if (undone == UpdateService.Revert.NOT_OURS) {
             restart = "Heimdall was installed by hand since, and that install is left as it is. ";
+        } else if (undone == UpdateService.Revert.BUSY) {
+            revertLater = asked;
+            restart = "An update is being installed right now; the " + asked.version
+                    + " restart install is undone once that finishes, unless it replaces it. ";
         } else {
             restart = "Check plugins/ before restarting: the " + asked.version
                     + " jar may still be there and would load on the next restart. ";
@@ -515,10 +538,30 @@ public final class AutoUpdater {
         admins.tell(line);
     }
 
+    /** Retries undoing a lost swap's restart install that an install in progress held up. */
+    private void retryLostSwapRevert() {
+        Pending lost = revertLater;
+        if (lost == null) {
+            return;
+        }
+        UpdateService.Revert undone = service.revertInstallIf(lost.stamp);
+        if (undone == UpdateService.Revert.BUSY) {
+            return;
+        }
+        revertLater = null;
+        if (undone == UpdateService.Revert.DONE) {
+            autoInstall = 0L;
+            admins.tell("The " + lost.version + " restart install that would not load is undone now, "
+                    + "so a restart keeps " + service.currentVersion() + ".");
+        } else if (undone == UpdateService.Revert.FAILED) {
+            admins.tell("The " + lost.version + " restart install that would not load could not be "
+                    + "undone. Check plugins/ before restarting.");
+        }
+    }
+
     /** Undoes a restart install of a version the fleet has since withdrawn. Reports once. */
     private void withdrawRestartInstall(String version, long stamp) {
-        Path target = service.installedForRestartTarget();
-        UpdateService.Revert undone = service.revertInstallIf(target, stamp);
+        UpdateService.Revert undone = service.revertInstallIf(stamp);
         if (undone == UpdateService.Revert.BUSY) {
             return;
         }
