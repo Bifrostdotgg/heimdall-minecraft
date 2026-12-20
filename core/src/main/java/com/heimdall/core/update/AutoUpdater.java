@@ -119,7 +119,8 @@ public final class AutoUpdater {
     private volatile String reportedBlocked = "";
 
     /** The version this updater installed for the restart, so only its own installs are withdrawn. */
-    private volatile String autoInstalled = "";
+    /** {@link UpdateService#installCount()} right after this updater's last install, or -1. */
+    private volatile long autoInstall = -1;
 
     /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
     private volatile String lastRefused = "";
@@ -226,9 +227,13 @@ public final class AutoUpdater {
             // First and on its own: a withdrawn version this updater installed for the restart
             // is undone whatever the latest release is now (a hotfix still in its soak, or the
             // withdrawn release pulled from the API altogether).
+            // Only while the restart install is still the one this updater made: an admin's own
+            // /hd update since then (even of the same version) is theirs, and D94's fleet
+            // switches never apply to it.
             String installed = service.installedForRestart();
-            if (!installed.isEmpty() && installed.equals(autoInstalled)
-                    && fleet().blocked(installed) && !holding()) {
+            long ownInstall = autoInstall;
+            if (!installed.isEmpty() && ownInstall >= 0 && service.installCount() == ownInstall
+                    && fleet().blocked(installed) && !holding() && !installing.get()) {
                 withdrawRestartInstall(installed);
             }
             AutoUpdateMode current = mode.get();
@@ -335,7 +340,7 @@ public final class AutoUpdater {
             return;
         }
         standingNotice = "";
-        autoInstalled = outcome.needsManualStep() ? "" : version;
+        autoInstall = outcome.needsManualStep() ? -1 : service.installCount();
         if (outcome.needsManualStep()) {
             // The Windows proxy fallback: the running jar could not be replaced, so neither the
             // restart nor a live swap would stick. Say what the installer said, once.
@@ -496,6 +501,9 @@ public final class AutoUpdater {
     private void withdrawRestartInstall(String version) {
         Path target = service.installedForRestartTarget();
         boolean reverted = target != null && service.revertInstall(target);
+        if (reverted) {
+            autoInstall = -1;
+        }
         if (reverted || !version.equals(reportedBlocked)) {
             reportedBlocked = version;
             admins.tell("Heimdall withdrew " + version + " from automatic updates after it was "

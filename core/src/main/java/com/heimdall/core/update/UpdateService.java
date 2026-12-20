@@ -72,6 +72,8 @@ public final class UpdateService {
     private volatile Registration periodic = Registration.NONE;
     private volatile String installedForRestart = "";
     private volatile java.nio.file.Path installedForRestartTarget;
+    private final java.util.concurrent.atomic.AtomicLong installs =
+            new java.util.concurrent.atomic.AtomicLong();
     private boolean started;
 
     public UpdateService(
@@ -293,6 +295,7 @@ public final class UpdateService {
             if (outcome.installed() && !outcome.needsManualStep()) {
                 installedForRestart = version;
                 installedForRestartTarget = outcome.target();
+                installs.incrementAndGet();
             }
             return offerLiveSwap(release, version, outcome);
         } catch (Exception failed) {
@@ -309,6 +312,15 @@ public final class UpdateService {
      */
     public String installedForRestart() {
         return installedForRestart;
+    }
+
+    /**
+     * Counts every change to {@link #installedForRestart()}: an install, by hand or automatic, and
+     * an undo. The automatic updater records it after its own install, so it can tell that the
+     * restart install is still the one it made and not a later one an admin ran.
+     */
+    public long installCount() {
+        return installs.get();
     }
 
     /** Where {@link #installedForRestart()} was installed, or {@code null}. */
@@ -330,6 +342,7 @@ public final class UpdateService {
             if (reverted) {
                 installedForRestart = "";
                 installedForRestartTarget = null;
+                installs.incrementAndGet();
             }
             return reverted;
         } catch (Exception failed) {

@@ -3063,7 +3063,8 @@ recorded, the restart install is undone (`UpdateInstaller.revert`; the proxies b
 up as `backup/previous.jar` before overwriting it) and admins are told. Unset, `/hd version`, `/hd update`
 and a weekly join reminder mention the command. A Windows proxy whose running jar cannot be
 replaced gets the data-folder download reported as needing a manual move, never as installed, and
-it is not swapped live. A version blocked after its restart install has that install undone.
+it is not swapped live. A version blocked after the updater installed it for the restart has that
+install undone, unless an admin has run `/hd update` since.
 
 The feed (`com.heimdall.core.feed`) is fetched unauthenticated from
 `https://api.bifrost.gg/plugin/feed` at start and every six hours with jitter, with

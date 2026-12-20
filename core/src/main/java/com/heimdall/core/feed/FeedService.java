@@ -399,6 +399,10 @@ public final class FeedService {
         for (Recipient admin : online) {
             List<Component> lines = new ArrayList<Component>();
             synchronized (lock) {
+                if (closed) {
+                    // Swapped out mid-loop: the next core owns feed-state.properties now.
+                    return;
+                }
                 Set<String> mine = setFor(seen, admin.uuid());
                 for (Announcement a : fresh) {
                     if (mine.add(a.id())) {

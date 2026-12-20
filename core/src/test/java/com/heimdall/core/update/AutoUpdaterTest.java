@@ -317,6 +317,42 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("an admin's own reinstall of a withdrawn version is left alone")
+        void manualReinstallAfterWithdrawal() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+            assertEquals(1, installer.reverts.get());
+
+            assertTrue(service.updateNow().installed());
+            assertEquals("3.1.0", service.installedForRestart());
+            auto.afterCheck();
+            auto.afterCheck();
+
+            assertEquals(1, installer.reverts.get(), "the manual install stays");
+            assertEquals("3.1.0", service.installedForRestart());
+        }
+
+        @Test
+        @DisplayName("a manual reinstall over an automatic one is not withdrawn later")
+        void manualReinstallOverAutomatic() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            mode.set(AutoUpdateMode.OFF);
+            assertTrue(service.updateNow().installed());
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+
+            assertEquals(0, installer.reverts.get());
+            assertEquals("3.1.0", service.installedForRestart());
+        }
+
+        @Test
         @DisplayName("a core still starting from a swap installs and swaps nothing until confirmed")
         void nothingBeforeConfirm() throws IOException {
             state().beginAttempt("3.1.0", CURRENT, dir.resolve("heimdall.jar"));
