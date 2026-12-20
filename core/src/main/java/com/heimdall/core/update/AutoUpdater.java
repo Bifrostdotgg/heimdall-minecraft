@@ -95,6 +95,8 @@ public final class AutoUpdater {
     private final Supplier<FleetControls> controls;
     private final BooleanSupplier nobodyOnline;
     private final LongSupplier clock;
+    /** Monotonic nanoseconds, for intervals a wall-clock step must not stretch or cut short. */
+    private final LongSupplier ticker;
     private final Executor io;
     private final Admins admins;
     private final Supplier<String> commandLabel;
@@ -105,7 +107,7 @@ public final class AutoUpdater {
 
     /** The swap the shell accepted and has not yet carried out, and when. Under pendingLock. */
     private Pending requested;
-    private long requestedAtMs;
+    private long requestedAtNanos;
 
     /** An attempt this core is the result of, cleared once it has fully started. */
     private volatile AutoUpdateState.Attempt startedAs;
@@ -115,6 +117,9 @@ public final class AutoUpdater {
 
     /** A blocked restart install already reported, so it is reported once. */
     private volatile String reportedBlocked = "";
+
+    /** The version this updater installed for the restart, so only its own installs are withdrawn. */
+    private volatile String autoInstalled = "";
 
     /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
     private volatile String lastRefused = "";
@@ -134,6 +139,7 @@ public final class AutoUpdater {
         this.controls = builder.controls == null ? constant(FleetControls.NONE) : builder.controls;
         this.nobodyOnline = builder.nobodyOnline == null ? () -> false : builder.nobodyOnline;
         this.clock = builder.clock == null ? System::currentTimeMillis : builder.clock;
+        this.ticker = builder.ticker == null ? System::nanoTime : builder.ticker;
         this.io = builder.io;
         this.admins = builder.admins;
         this.commandLabel = builder.commandLabel == null ? constant("hd") : builder.commandLabel;
@@ -192,7 +198,7 @@ public final class AutoUpdater {
         }
         startedAs = null;
         try {
-            state.clearAttempt();
+            state.clearAttempt(attempt.version());
             logger.info("Heimdall updated itself to " + service.currentVersion()
                     + " automatically (from " + attempt.from() + ").");
         } catch (RuntimeException broken) {
@@ -217,6 +223,14 @@ public final class AutoUpdater {
      */
     public void afterCheck() {
         try {
+            // First and on its own: a withdrawn version this updater installed for the restart
+            // is undone whatever the latest release is now (a hotfix still in its soak, or the
+            // withdrawn release pulled from the API altogether).
+            String installed = service.installedForRestart();
+            if (!installed.isEmpty() && installed.equals(autoInstalled)
+                    && fleet().blocked(installed) && !holding()) {
+                withdrawRestartInstall(installed);
+            }
             AutoUpdateMode current = mode.get();
             if (!current.installs()) {
                 return;
@@ -227,11 +241,12 @@ public final class AutoUpdater {
             }
             final String version = Versions.normalize(release.version());
             if (version.equals(service.installedForRestart())) {
-                if (fleet().blocked(version) && !holding()) {
-                    withdrawRestartInstall(version);
-                    return;
-                }
                 idleTick();
+                return;
+            }
+            if (holding() || startedAs != null) {
+                // A swap is held or in flight, or this core is still starting from one: a second
+                // install now would replace the jar (and the proxies' backup) under it.
                 return;
             }
             String refused = refusal(release);
@@ -320,6 +335,7 @@ public final class AutoUpdater {
             return;
         }
         standingNotice = "";
+        autoInstalled = outcome.needsManualStep() ? "" : version;
         if (outcome.needsManualStep()) {
             // The Windows proxy fallback: the running jar could not be replaced, so neither the
             // restart nor a live swap would stick. Say what the installer said, once.
@@ -359,7 +375,8 @@ public final class AutoUpdater {
         synchronized (pendingLock) {
             held = pending;
             asked = requested;
-            if (asked != null && clock.getAsLong() - requestedAtMs < SWAP_LOST_MS) {
+            if (asked != null && ticker.getAsLong() - requestedAtNanos
+                    < TimeUnit.MILLISECONDS.toNanos(SWAP_LOST_MS)) {
                 return false;
             }
             if (asked != null) {
@@ -398,6 +415,10 @@ public final class AutoUpdater {
             if (current == AutoUpdateMode.EMPTY && !empty()) {
                 return false;
             }
+            if (startedAs != null) {
+                // This core is itself a swap not yet confirmed; its record must stay untouched.
+                return false;
+            }
             synchronized (pendingLock) {
                 if (pending != held) {
                     return false;
@@ -412,12 +433,6 @@ public final class AutoUpdater {
     }
 
     private boolean swap(Pending held) {
-        synchronized (pendingLock) {
-            if (requested != null) {
-                // One swap in flight at a time, so its record on disk is never overwritten.
-                return false;
-            }
-        }
         try {
             state.beginAttempt(held.version, service.currentVersion(), held.target);
         } catch (IOException notRecorded) {
@@ -436,13 +451,13 @@ public final class AutoUpdater {
         if (accepted) {
             synchronized (pendingLock) {
                 requested = held;
-                requestedAtMs = clock.getAsLong();
+                requestedAtNanos = ticker.getAsLong();
             }
             logger.info("swapping in Heimdall " + held.version + " automatically; logins pause for a "
                     + "few seconds");
             return true;
         }
-        state.clearAttempt();
+        state.clearAttempt(held.version);
         held.refusals++;
         if (held.refusals < MAX_SWAP_REFUSALS) {
             synchronized (pendingLock) {
@@ -462,10 +477,7 @@ public final class AutoUpdater {
      * it came to load it. Treated like a core that failed to start.
      */
     private void lostSwap(Pending asked) {
-        AutoUpdateState.Attempt attempt = state.attempt();
-        if (attempt != null && asked.version.equals(attempt.version())) {
-            state.clearAttempt();
-        }
+        state.clearAttempt(asked.version);
         state.markFailed(asked.version);
         boolean reverted = service.revertInstall(asked.target);
         String running = service.currentVersion();
@@ -719,6 +731,7 @@ public final class AutoUpdater {
         private Supplier<FleetControls> controls;
         private BooleanSupplier nobodyOnline;
         private LongSupplier clock;
+        private LongSupplier ticker;
         private Executor io;
         private Admins admins;
         private Supplier<String> commandLabel;
@@ -758,6 +771,12 @@ public final class AutoUpdater {
 
         public Builder clock(LongSupplier value) {
             this.clock = value;
+            return this;
+        }
+
+        /** Monotonic nanoseconds; {@link System#nanoTime()} unless a test sets it. */
+        public Builder ticker(LongSupplier value) {
+            this.ticker = value;
             return this;
         }
 

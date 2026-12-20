@@ -93,6 +93,17 @@ public final class AutoUpdateState {
         writeQuietly(props);
     }
 
+    /**
+     * {@link #clearAttempt()}, but only while the record still names {@code version}, so one swap
+     * cannot erase the record of another.
+     */
+    public synchronized void clearAttempt(String version) {
+        String held = read().getProperty(ATTEMPT_VERSION);
+        if (held != null && held.equals(Versions.normalize(version))) {
+            clearAttempt();
+        }
+    }
+
     /** Versions whose live swap failed; never installed automatically again. */
     public synchronized Set<String> failedVersions() {
         return Collections.unmodifiableSet(parseList(read().getProperty(FAILED, "")));
