@@ -175,6 +175,15 @@ public final class MirrorStore<T> implements AutoCloseable {
         file.markDirty();
     }
 
+    /**
+     * When {@code key} was last confirmed by the bot, on the policy's clock, or 0 when the mirror
+     * does not hold it. For status output and tests.
+     */
+    public long lastVerified(String key) {
+        MirrorEntry<T> entry = key == null ? null : entries.get(key);
+        return entry == null ? 0L : entry.lastVerified();
+    }
+
     // ── Writes ───────────────────────────────────────────────────────────────
 
     /**
@@ -323,13 +332,14 @@ public final class MirrorStore<T> implements AutoCloseable {
                 public MirrorEntry<T> apply(String unused, MirrorEntry<T> existing) {
                     if (existing == null) {
                         added.incrementAndGet();
-                        return new MirrorEntry<T>(value, now, policy.expiryFrom(now), now);
+                        return new MirrorEntry<T>(value, now, policy.expiryFrom(now), now, true);
                     }
                     updated.incrementAndGet();
                     // Refresh the window from this verification, but never shrink an entry a recent
                     // event already slid further forward.
                     return verify(existing, value, now,
-                            Math.max(existing.cacheExpiry(), policy.cap(policy.expiryFrom(now), now)));
+                            Math.max(existing.cacheExpiry(), policy.cap(policy.expiryFrom(now), now)))
+                            .withSynced(true);
                 }
             });
         }
@@ -360,18 +370,30 @@ public final class MirrorStore<T> implements AutoCloseable {
      * reaches its ceiling a day after the last real change, while each poll goes on answering 304,
      * so nothing ever puts them back. On the punishment mirror that meant a banned player got in.
      *
+     * <p>Only the entries the tag covers: those the last {@link #reconcile} carried. An entry only
+     * {@link #record} has seen, such as a login confirmation for a player the sync set does not
+     * include, was never part of that set, so a 304 does not vouch for it: renewing it here would
+     * let access the sync cannot see outlive the #771 ceiling for as long as nothing else changed.
+     * It keeps its own ceiling.
+     *
      * <p>Call it only on a 304 to the ETag this mirror holds. A 304 to any other tag confirms some
      * other set.
      *
      * @return how many entries were renewed
      */
     public int confirmUnchanged() {
+        if (lastEtag == null) {
+            return 0;
+        }
         final long now = policy.now();
         final AtomicInteger renewed = new AtomicInteger();
         for (String key : new HashSet<String>(entries.keySet())) {
             entries.computeIfPresent(key, new BiFunction<String, MirrorEntry<T>, MirrorEntry<T>>() {
                 @Override
                 public MirrorEntry<T> apply(String unused, MirrorEntry<T> existing) {
+                    if (!existing.synced()) {
+                        return existing;
+                    }
                     renewed.incrementAndGet();
                     return verify(existing, existing.value(), now,
                             Math.max(existing.cacheExpiry(), policy.cap(policy.expiryFrom(now), now)));
@@ -529,6 +551,14 @@ public final class MirrorStore<T> implements AutoCloseable {
                 dropped++;
             }
         }
+        if (lastEtag != null && dropped == 0 && !entries.isEmpty() && noneSynced()) {
+            // A file from before entries recorded whether a sync carried them. A 304 renews only
+            // entries that one did, so against this file it would renew nothing and the mirror
+            // would run out on its timer. One full pull marks them.
+            lastEtag = null;
+            logger.info("Discarding the stored ETag for " + file.name()
+                    + " once, so the next poll refetches in full and marks what it covers");
+        }
         if (dropped > 0) {
             lastEtag = null;
             logger.warn("Dropped " + dropped + " unusable entr" + (dropped == 1 ? "y" : "ies")
@@ -539,6 +569,13 @@ public final class MirrorStore<T> implements AutoCloseable {
         if (!entries.isEmpty()) {
             logger.info("Loaded " + entries.size() + " mirror entries from " + file.name());
         }
+    }
+
+    private boolean noneSynced() {
+        for (MirrorEntry<T> entry : entries.values()) {
+            if (entry.synced()) return false;
+        }
+        return true;
     }
 
     private MirrorSnapshot<T> snapshot() {

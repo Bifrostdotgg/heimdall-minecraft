@@ -492,6 +492,7 @@ class MirrorStoreTest {
         void renewalIsAVerification(@TempDir Path dir) {
             MirrorStore<String> mirror = open(dir, 24);
             mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
             mirror.extendOnEvent(UUID, 3 * ONE_HOUR);
             long extended = mirror.rawEntry(UUID).cacheExpiry();
 
@@ -502,6 +503,57 @@ class MirrorStoreTest {
             assertEquals(clock.now(), entry.lastVerified());
             assertEquals(extended, entry.cacheExpiry(),
                     "the three-hour extension outlasts a fresh one-hour window, so it stands");
+        }
+
+        @Test
+        @DisplayName("an entry only a login confirmed is not renewed by a 304, so #771 still holds")
+        void aRecordOnlyEntryKeepsItsCeiling(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+            // Confirmed at login, but not in the set the tag names: access the sync cannot see.
+            mirror.record(UUID2, USER);
+            long confirmedAt = clock.now();
+
+            clock.advanceMinutes(5);
+            assertEquals(1, mirror.confirmUnchanged(), "only the synced entry");
+
+            assertEquals(confirmedAt, mirror.lastVerified(UUID2),
+                    "a 304 to a tag that never named it does not vouch for it");
+            assertEquals(clock.now(), mirror.lastVerified(UUID));
+        }
+
+        @Test
+        @DisplayName("a login confirmation of a synced entry leaves it covered")
+        void recordKeepsTheSyncedMark(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+            mirror.record(UUID, USER);
+
+            clock.advanceMinutes(5);
+
+            assertEquals(1, mirror.confirmUnchanged());
+            assertEquals(clock.now(), mirror.lastVerified(UUID));
+        }
+
+        @Test
+        @DisplayName("a file from before the synced mark drops its ETag once, so the first poll is full")
+        void legacyFileDropsItsEtagOnce(@TempDir Path dir) throws IOException {
+            long now = clock.now();
+            writeRaw(dir, "{\"etag\":\"\\\"abc\\\"\",\"entries\":{"
+                    + "\"" + UUID + "\":{\"value\":\"" + USER + "\",\"lastConnection\":" + now
+                    + ",\"cacheExpiry\":" + (now + ONE_HOUR) + ",\"lastVerified\":" + now + "}}}");
+
+            MirrorStore<String> store = open(dir, 24);
+
+            assertEquals(USER, store.get(UUID), "the entries themselves are kept");
+            assertNull(store.lastEtag(), "a 304 against it would renew nothing");
+
+            store.reconcile(authoritative(UUID));
+            store.setLastEtag("\"def\"");
+            store.close();
+            assertEquals("\"def\"", open(dir, 24).lastEtag(), "and once a sync has marked them, it stays");
         }
 
         @Test
@@ -608,7 +660,8 @@ class MirrorStoreTest {
         @Test
         void survivesAReopen(@TempDir Path dir) {
             MirrorStore<String> first = open(dir, 24);
-            first.record(UUID, USER);
+            // A tag is only ever stored after the sync it came with, which marks what it covers.
+            first.reconcile(authoritative(UUID));
             first.setLastEtag("\"deadbeef\"");
             first.close();
 
@@ -820,7 +873,8 @@ class MirrorStoreTest {
         @DisplayName("a clean restore keeps the ETag")
         void cleanRestoreKeepsTheEtag(@TempDir Path dir) {
             MirrorStore<String> first = open(dir, 24);
-            first.record(UUID, USER);
+            // A tag is only ever stored after the sync it came with, which marks what it covers.
+            first.reconcile(authoritative(UUID));
             first.setLastEtag("\"abc\"");
             first.close();
 

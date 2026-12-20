@@ -243,9 +243,15 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
                 // frame or a full pull corrects. Expiring it on a timer, as the whitelist does,
                 // fails open instead, and did: a day after the last change to the ban list every
                 // entry ran out on a proxy that never restarts, and banned players got in. Rows
-                // leave through a reconcile, a revoke, or their own expiresAt.
+                // leave through a reconcile or a revoke; one past its own expiresAt is ignored by
+                // every read until the next full pull drops it.
+                //
+                // The window is still written as 24 hours, so a file read by an older version
+                // after a downgrade holds what that version expects rather than an hour.
                 .policy(MirrorPolicy.builder()
                         .noTimedExpiry()
+                        .windowMs(TimeUnit.HOURS.toMillis(24))
+                        .maxExtensionMs(TimeUnit.HOURS.toMillis(24))
                         .saveDebounceMs(500)
                         .clock(clock)
                         .build())
@@ -1147,39 +1153,54 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
      */
     private void unbanIp(ModuleContext ctx, CommandSource source, String target, String reason,
             boolean silentFlag, boolean publicFlag) {
-        if (ctx == null || mirror == null) return;
+        if (ctx == null || mirror == null) {
+            source.sendMessage(Msg.legacy("§cHeimdall punishments are not running on this server."));
+            return;
+        }
         PunishmentSettings settings = PunishmentSettings.from(ctx.config());
         if (settings.ipSalt.isEmpty()) {
             source.sendMessage(Msg.legacy("§cIP salt has not been pushed yet. Wait for config."));
             return;
         }
+        // A name first, an address only when no player answers to it: Floodgate's default Bedrock
+        // prefix is a dot, so ".BedrockAlt" is a player, not an address.
         String uuid = null;
-        String ip;
+        String ip = null;
         String label;
-        if (looksLikeAddress(target)) {
-            ip = target.trim();
+        boolean byAddress = false;
+        PlayerHandle online = ctx.platform().players().byName(target).orElse(null);
+        LastIpStore.PlayerIps seen = null;
+        if (online != null) {
+            uuid = online.uuid().toString();
+            seen = lastIps == null ? null : lastIps.get(uuid);
+        } else if (lastIps != null) {
+            seen = lastIps.byName(target);
+            if (seen != null) uuid = seen.uuid;
+        }
+        if (uuid == null) {
+            String literal = addressLiteral(target);
+            if (literal != null) {
+                ip = literal;
+                byAddress = true;
+            }
+        } else {
+            ip = seen == null ? null : seen.lastIp;
+        }
+        if (byAddress) {
             label = "that address";
         } else {
-            PlayerHandle online = ctx.platform().players().byName(target).orElse(null);
-            LastIpStore.PlayerIps seen = null;
-            if (online != null) {
-                uuid = online.uuid().toString();
-                seen = lastIps == null ? null : lastIps.get(uuid);
-            } else if (lastIps != null) {
-                seen = lastIps.byName(target);
-                if (seen != null) uuid = seen.uuid;
-            }
-            ip = seen == null ? null : seen.lastIp;
-            label = (online != null ? online.name() : seen != null && seen.name != null ? seen.name : target)
-                    + "'s address";
-            if ((ip == null || ip.isEmpty()) && uuid == null) {
-                source.sendMessage(Msg.legacy("§cNo last address for §f" + target
-                        + "§c. /unbanip runs on the proxy or a standalone server, for a player who "
-                        + "has connected there, or takes the address itself."));
+            String shown = online != null ? online.name() : seen != null && seen.name != null ? seen.name : target;
+            label = shown + "'s address";
+            if (lastIps == null || ip == null || ip.isEmpty()) {
+                // Only the proxy or a standalone server records addresses. Answering "no IP ban"
+                // from anywhere else would be a claim about an address nobody looked up.
+                source.sendMessage(Msg.legacy("§cNo last address for §f" + shown
+                        + "§c. /unbanip <player> runs on the proxy or a standalone server, for a player "
+                        + "who has connected there. It also takes the address itself."));
                 return;
             }
         }
-        String digest = ip == null || ip.isEmpty() ? "" : PunishmentIp.hash(ip, settings.ipSalt);
+        String digest = PunishmentIp.hash(ip, settings.ipSalt);
         List<ActivePunishment> found = new ArrayList<ActivePunishment>();
         long now = System.currentTimeMillis();
         if (!digest.isEmpty()) {
@@ -1194,9 +1215,16 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         }
         found = liftableBy(source, found);
         if (found.isEmpty()) {
-            source.sendMessage(Msg.legacy("§eNo active IP ban on " + label + "."));
+            // This server's copy is the whole active set, renewed on every poll, so it can answer
+            // for an address. The bot cannot be asked by address in any case: it is never sent one.
+            source.sendMessage(Msg.legacy("§eNo active IP ban on " + label + " in this server's ban list."));
             return;
         }
+        // Naming the account the ban was issued on tells the moderator which account shares this
+        // address, which is what /dupeip answers and its node gates. Without that node the reply
+        // names the address only. The public announcement names the banned account as /unban's
+        // does, and nothing about the alt.
+        boolean mayLink = source.hasPermission(PunishmentPermissions.nodeFor("dupeip"));
         // One revoke per banned account: the announcement and the completion index are both per
         // player, and an address can carry IP bans issued on two different accounts.
         Map<String, List<ActivePunishment>> byAccount = new java.util.LinkedHashMap<String, List<ActivePunishment>>();
@@ -1214,20 +1242,47 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             ActivePunishment first = group.getValue().get(0);
             String bannedUuid = group.getKey().isEmpty() ? null : group.getKey();
             String bannedName = first.targetName == null || first.targetName.isEmpty()
-                    ? label : first.targetName;
-            revokeMatches(ctx, source, "unban", bannedUuid, bannedName, reason, silentFlag,
+                    ? null : first.targetName;
+            String toldAs = mayLink && bannedName != null ? bannedName : label;
+            revokeMatches(ctx, source, "unban", bannedUuid, bannedName, toldAs, reason, silentFlag,
                     publicFlag, group.getValue());
         }
     }
 
     /**
-     * Whether a target is an address rather than a player name.
+     * The address a moderator typed, in the form the login path records, or {@code null} when the
+     * target is not an address.
      *
-     * <p>A Java Edition name is letters, digits and underscores, so a dot or a colon can only be an
-     * IPv4 or IPv6 address.
+     * <p>Brackets and a port are dropped, and the rest is parsed as an IP literal and printed back
+     * the way the platform prints a connecting player's address, so {@code 2001:db8::1} matches the
+     * {@code 2001:db8:0:0:0:0:0:1} a proxy recorded and {@code ::ffff:1.2.3.4} matches
+     * {@code 1.2.3.4}. Only characters an IP literal can hold reach the parser, so this never
+     * becomes a DNS lookup.
      */
-    static boolean looksLikeAddress(String target) {
-        return target != null && (target.indexOf('.') >= 0 || target.indexOf(':') >= 0);
+    static String addressLiteral(String target) {
+        if (target == null) return null;
+        String text = target.trim();
+        if (text.startsWith("[")) {
+            int close = text.indexOf(']');
+            if (close < 0) return null;
+            text = text.substring(1, close);
+        } else if (text.indexOf(':') == text.lastIndexOf(':') && text.indexOf(':') > 0
+                && text.indexOf('.') > 0) {
+            // One colon after a dotted address is a port.
+            text = text.substring(0, text.indexOf(':'));
+        }
+        if (text.isEmpty() || (text.indexOf('.') < 0 && text.indexOf(':') < 0)) return null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex && c != '.' && c != ':') return null;
+        }
+        if (text.indexOf(':') < 0 && !text.matches("\\d{1,3}(\\.\\d{1,3}){3}")) return null;
+        try {
+            return java.net.InetAddress.getByName(text).getHostAddress();
+        } catch (java.net.UnknownHostException | RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -1268,7 +1323,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         }
         matches = liftableBy(source, matches);
         if (!matches.isEmpty()) {
-            revokeMatches(ctx, source, type, uuid, name, reason, silentFlag, publicFlag, matches);
+            revokeMatches(ctx, source, type, uuid, name, name, reason, silentFlag, publicFlag, matches);
             return;
         }
         revokeFromBot(ctx, source, type, uuid, name, reason, silentFlag, publicFlag);
@@ -1303,14 +1358,40 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
                         + "revoked; try again once it is back."));
                 return;
             }
-            List<ActivePunishment> found = liftableBy(source,
-                    activeRows(visibleRows(data.children("punishments"), seeHidden), uuid, type));
+            List<ActivePunishment> found = withoutPendingRevokes(liftableBy(source,
+                    activeRows(visibleRows(data.children("punishments"), seeHidden), uuid, type)));
             if (found.isEmpty()) {
-                source.sendMessage(Msg.legacy("§eNo active " + label + " for §f" + name));
+                // The bot caps a player's history, newest first, so an old permanent ban can sit
+                // past the end of what it sent.
+                source.sendMessage(Msg.legacy(data.bool("truncated", false)
+                        ? "§eNo active " + label + " for §f" + name + " §ein the newest part of their "
+                                + "history the bot sent. Lift an older one from the dashboard."
+                        : "§eNo active " + label + " for §f" + name));
                 return;
             }
-            revokeMatches(current, source, type, uuid, name, reason, silentFlag, publicFlag, found);
+            revokeMatches(current, source, type, uuid, name, name, reason, silentFlag, publicFlag, found);
         });
+    }
+
+    /**
+     * Drops rows this server has already queued a revoke for.
+     *
+     * <p>A second {@code /unban} before the first has reached the bot would otherwise find the row
+     * still in force there, queue it again, and announce the lift twice.
+     */
+    private List<ActivePunishment> withoutPendingRevokes(List<ActivePunishment> rows) {
+        PunishmentOutbox box = this.outbox;
+        if (box == null || rows.isEmpty()) return rows;
+        Set<String> pending = new java.util.HashSet<String>();
+        List<PunishmentOutbox.Entry> queued = box.snapshot();
+        for (int i = 0; i < queued.size(); i++) {
+            if ("revoke".equals(queued.get(i).op)) pending.add(queued.get(i).payload.string("id", ""));
+        }
+        List<ActivePunishment> out = new ArrayList<ActivePunishment>();
+        for (int i = 0; i < rows.size(); i++) {
+            if (!pending.contains(rows.get(i).id)) out.add(rows.get(i));
+        }
+        return out;
     }
 
     /**
@@ -1361,7 +1442,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
 
     /** Lifts rows already chosen, from the mirror or from the bot, and announces it. */
     private void revokeMatches(ModuleContext ctx, CommandSource source, String type, String uuid,
-            String name, String reason, boolean silentFlag, boolean publicFlag,
+            String name, String toldAs, String reason, boolean silentFlag, boolean publicFlag,
             List<ActivePunishment> matches) {
         // A hidden row takes the silence decision out of play, in the same way issuing one does.
         // -p plus the silence override would otherwise publish "Adam unbanned Steve" to a server
@@ -1420,7 +1501,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         for (int i = 0; i < matches.size(); i++) {
             refreshRevokeCandidacy(revokeFamily(matches.get(i).type), uuid, name);
         }
-        source.sendMessage(Msg.legacy("§aRevoked " + matches.size() + " punishment(s) for §f" + name));
+        source.sendMessage(Msg.legacy("§aRevoked " + matches.size() + " punishment(s) for §f" + toldAs));
         // Once, on the verb the moderator typed, rather than once per matching row: /unban lifts a
         // ban and an ipban together, and "Adam unbanned Steve" twice is noise, not information.
         PunishmentSettings settings = PunishmentSettings.from(ctx.config());

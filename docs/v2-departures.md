@@ -3025,10 +3025,10 @@ from the second day; only a backend that restarted twice a day still refused the
 whole set: every held entry gets `lastVerified = now` and a renewed expiry, exactly as a reconcile
 of the same set would. Both the whitelist and the punishments sync call it. An entry that runs out
 on its timer (a read or the sweep) also drops the ETag, the same rule as D12, so the next poll is a
-full one. A revoke's `evict` keeps the ETag, because the bot's tag moves once it hears of the revoke.
+full one. A revoke's `evict` keeps the ETag, because the bot's tag moves once it applies the revoke. A 304 renews only entries the last full sync carried (`MirrorEntry.synced`), so a login confirmation for a player the sync set does not include keeps its #771 ceiling. A file written before that mark existed drops its ETag once on load.
 
 The punishment mirror also stopped expiring on a timer (`MirrorPolicy.noTimedExpiry()`). A stale
-ban list fails closed: at worst a lifted ban stays in force until the next sync or revoke frame. A
+ban list fails closed: at worst a lifted ban stays in force until the next full sync or revoke frame. The window is still written as 24 hours so a downgrade reads sane expiries. A
 timer fails open, so a bot outage meant nobody was banned. The whitelist keeps its ceiling, because
 a stale whitelist entry is the one that lets somebody in. A file written under the old 24 hour
 window is read under the new rule, so an upgrade cannot expire it either.

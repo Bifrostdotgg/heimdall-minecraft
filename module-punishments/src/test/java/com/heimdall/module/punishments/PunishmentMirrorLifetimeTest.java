@@ -112,6 +112,30 @@ class PunishmentMirrorLifetimeTest {
     }
 
     @Test
+    @DisplayName("a 304 to the held tag re-verifies every synced row")
+    void a304Renews() throws Exception {
+        try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
+            bot.syncResponds(ipBanSnapshot(), "\"etag-ban\"");
+            PunishmentsHarness harness = gatekeeper(bot, "renew");
+            try {
+                waitFor(() -> "\"etag-ban\"".equals(harness.module.mirrorForTest().lastEtag()));
+                String key = "ipban:" + PunishmentIp.hash(BANNED_IP, SALT);
+                long first = harness.module.mirrorForTest().lastVerified(key);
+                assertEquals(now.get(), first);
+
+                now.addAndGet(TimeUnit.HOURS.toMillis(3));
+                harness.module.sync(true);
+                waitFor(() -> harness.module.mirrorForTest().lastVerified(key) == now.get());
+
+                ScriptedPunishApi.Hit last = bot.lastSuffix("/punishments/sync");
+                assertEquals("\"etag-ban\"", last.ifNoneMatch, "it was a conditional poll, answered 304");
+            } finally {
+                harness.close();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("a failed poll leaves the bans in force")
     void anOutageKeepsEnforcing() throws Exception {
         try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
@@ -287,6 +311,83 @@ class PunishmentMirrorLifetimeTest {
                 harness.close();
             }
         }
+    }
+
+    @Test
+    @DisplayName("/unbanip names the banned account only to a holder of the dupeip node")
+    void unbanIpKeepsTheAltLinkBehindDupeip() throws Exception {
+        try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
+            bot.syncResponds(ipBanSnapshot(), "\"etag-ban\"");
+            PunishmentsHarness harness = gatekeeper(bot, "nolink");
+            try {
+                waitFor(() -> "\"etag-ban\"".equals(harness.module.mirrorForTest().lastEtag()));
+                harness.login(ALT, ALT_NAME, BANNED_IP);
+
+                FakeCommandSource moderator = FakeCommandSource.player("Mod")
+                        .grant(PunishmentPermissions.nodeFor("unbanip"));
+                harness.module.onStaffCommand(moderator, "unbanip", Arrays.asList(ALT_NAME));
+
+                assertTrue(moderator.wasTold("Revoked 1 punishment(s) for " + ALT_NAME + "'s address"),
+                        moderator.messageText().toString());
+                for (String line : moderator.messageText()) {
+                    assertFalse(line.contains(BANNED_NAME), "which account shares the address is "
+                            + "what /dupeip answers: " + line);
+                }
+            } finally {
+                harness.close();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("/unbanip takes a Floodgate name with a dot as a player, not an address")
+    void unbanIpDotPrefixedNameIsAPlayer() throws Exception {
+        try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
+            bot.syncResponds(ipBanSnapshot(), "\"etag-ban\"");
+            PunishmentsHarness harness = gatekeeper(bot, "floodgate");
+            try {
+                waitFor(() -> "\"etag-ban\"".equals(harness.module.mirrorForTest().lastEtag()));
+                UUID bedrock = UUID.fromString("00000000-0000-0000-0009-01f2e3d4c5b6");
+                assertTrue(harness.login(bedrock, ".BedrockAlt", BANNED_IP).isDeny());
+
+                FakeCommandSource console = FakeCommandSource.console();
+                harness.module.onStaffCommand(console, "unbanip", Arrays.asList(".BedrockAlt"));
+
+                assertTrue(console.wasTold("Revoked 1 punishment(s) for " + BANNED_NAME),
+                        console.messageText().toString());
+            } finally {
+                harness.close();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("/unbanip <player> on a backend refuses rather than claiming there is no IP ban")
+    void unbanIpOnABackendRefuses() {
+        try (PunishmentsHarness harness =
+                new PunishmentsHarness(dataDir.resolve("backend"), ServerRole.ENFORCER).enableReplace(SALT)) {
+            harness.platform.join(new FakePlayer(ALT, ALT_NAME));
+
+            FakeCommandSource console = FakeCommandSource.console();
+            harness.module.onStaffCommand(console, "unbanip", Arrays.asList(ALT_NAME));
+
+            assertTrue(console.wasTold("No last address for " + ALT_NAME), console.messageText().toString());
+            assertFalse(console.wasTold("No active IP ban"));
+        }
+    }
+
+    @Test
+    @DisplayName("a typed address is read the way the login path records one")
+    void addressLiterals() {
+        assertEquals("203.0.113.7", HeimdallPunishmentsModule.addressLiteral("203.0.113.7"));
+        assertEquals("203.0.113.7", HeimdallPunishmentsModule.addressLiteral(" 203.0.113.7:25565 "));
+        assertEquals("203.0.113.7", HeimdallPunishmentsModule.addressLiteral("::ffff:203.0.113.7"));
+        assertEquals("2001:db8:0:0:0:0:0:1", HeimdallPunishmentsModule.addressLiteral("2001:db8::1"));
+        assertEquals("2001:db8:0:0:0:0:0:1", HeimdallPunishmentsModule.addressLiteral("[2001:db8::1]:25565"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral(".BedrockAlt"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral("Steve"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral("example.com"), "never a DNS lookup");
+        assertNull(HeimdallPunishmentsModule.addressLiteral("999.1.1.1"));
     }
 
     @Test

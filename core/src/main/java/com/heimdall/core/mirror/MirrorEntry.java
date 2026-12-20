@@ -50,20 +50,35 @@ final class MirrorEntry<T> {
     private final long lastVerified;
 
     /**
+     * Whether the last full sync carried this entry, so a 304 to that sync's tag vouches for it.
+     *
+     * <p>False for an entry only a {@code record} has seen (a login confirmation the sync set does
+     * not include), and for every entry in a file written before this field existed, which then
+     * waits for the next full sync rather than being renewed on the strength of a tag that never
+     * named it.
+     */
+    private final boolean synced;
+
+    /**
      * For Gson, which sets the final fields reflectively after constructing the instance.
      *
      * <p>Reflective assignment to a non-static final field is legal once {@code setAccessible(true)}
      * has been called, which is how Gson has always handled final fields.
      */
     private MirrorEntry() {
-        this(null, 0L, 0L, 0L);
+        this(null, 0L, 0L, 0L, false);
     }
 
     MirrorEntry(T value, long lastConnection, long cacheExpiry, long lastVerified) {
+        this(value, lastConnection, cacheExpiry, lastVerified, false);
+    }
+
+    MirrorEntry(T value, long lastConnection, long cacheExpiry, long lastVerified, boolean synced) {
         this.value = value;
         this.lastConnection = lastConnection;
         this.cacheExpiry = cacheExpiry;
         this.lastVerified = lastVerified;
+        this.synced = synced;
     }
 
     T value() {
@@ -82,17 +97,28 @@ final class MirrorEntry<T> {
         return lastVerified;
     }
 
+    boolean synced() {
+        return synced;
+    }
+
+    /** A copy marked as carried, or not, by the last full sync. Nothing else changes. */
+    MirrorEntry<T> withSynced(boolean value) {
+        return value == synced
+                ? this
+                : new MirrorEntry<T>(this.value, lastConnection, cacheExpiry, lastVerified, value);
+    }
+
     /**
      * A copy recording ordinary activity: a new connection time and expiry, the same
      * {@code lastVerified}. Activity is not evidence, so the ceiling does not move.
      */
     MirrorEntry<T> withActivity(long lastConnection, long cacheExpiry) {
-        return new MirrorEntry<T>(value, lastConnection, cacheExpiry, lastVerified);
+        return new MirrorEntry<T>(value, lastConnection, cacheExpiry, lastVerified, synced);
     }
 
     /** A copy recording a fresh confirmation from the bot: {@code lastVerified} moves to {@code now}. */
     MirrorEntry<T> verified(T replacement, long now, long cacheExpiry) {
-        return new MirrorEntry<T>(replacement, now, cacheExpiry, now);
+        return new MirrorEntry<T>(replacement, now, cacheExpiry, now, synced);
     }
 
     /**
@@ -103,11 +129,12 @@ final class MirrorEntry<T> {
      * that was never verified.
      */
     MirrorEntry<T> withValue(T replacement) {
-        return new MirrorEntry<T>(replacement, lastConnection, cacheExpiry, lastVerified);
+        return new MirrorEntry<T>(replacement, lastConnection, cacheExpiry, lastVerified, synced);
     }
 
     @Override
     public String toString() {
-        return "MirrorEntry{expiry=" + cacheExpiry + ", verified=" + lastVerified + "}";
+        return "MirrorEntry{expiry=" + cacheExpiry + ", verified=" + lastVerified
+                + ", synced=" + synced + "}";
     }
 }
