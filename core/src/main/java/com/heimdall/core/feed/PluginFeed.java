@@ -33,6 +33,7 @@ public final class PluginFeed implements FleetControls {
     static final int MAX_LINK = 200;
 
     private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,31}");
+    private static final Pattern GITHUB_PATH = Pattern.compile("/bifrostdotgg/[a-z0-9._-]+(/.*)?");
     private static final Set<String> PLATFORMS = new HashSet<String>(
             java.util.Arrays.asList(Audience.BUKKIT, Audience.VELOCITY, Audience.BUNGEE));
     private static final Set<String> ROLES = new HashSet<String>(
@@ -95,7 +96,7 @@ public final class PluginFeed implements FleetControls {
     private static Announcement announcement(Payload raw) {
         String id = raw.string("id", "");
         Announcement.Severity severity = Announcement.Severity.parse(raw.string("severity", ""));
-        String title = clean(raw.string("title", ""), MAX_TITLE);
+        String title = clean(raw.string("title", ""), MAX_TITLE).replace('\n', ' ');
         String body = clean(raw.string("body", ""), MAX_BODY);
         long expires;
         try {
@@ -125,11 +126,30 @@ public final class PluginFeed implements FleetControls {
         if (raw == null || raw.trim().isEmpty() || raw.trim().length() > MAX_LINK) {
             return false;
         }
+        String link = raw.trim();
+        for (int i = 0; i < link.length(); i++) {
+            char c = link.charAt(i);
+            // Printable ASCII only: no bidi overrides, no lookalike hosts, nothing a log splits on.
+            if (c <= ' ' || c > '~' || c == '\\') {
+                return false;
+            }
+        }
         URI uri;
         try {
-            uri = new URI(raw.trim());
+            uri = new URI(link);
         } catch (URISyntaxException bad) {
             return false;
+        }
+        String rawPath = uri.getRawPath() == null ? "" : uri.getRawPath();
+        // A browser resolves "/Bifrostdotgg/../evil" to "/evil", so no dot segment passes, in
+        // any spelling, and nothing percent-encoded is allowed in the path either.
+        if (rawPath.indexOf('%') >= 0) {
+            return false;
+        }
+        for (String segment : rawPath.split("/", -1)) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
         }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
                 || uri.getPort() != -1 || uri.getHost() == null) {
@@ -137,8 +157,7 @@ public final class PluginFeed implements FleetControls {
         }
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         if (host.equals("github.com")) {
-            String path = uri.getRawPath() == null ? "" : uri.getRawPath().toLowerCase(Locale.ROOT);
-            return path.startsWith("/bifrostdotgg/");
+            return GITHUB_PATH.matcher(rawPath.toLowerCase(Locale.ROOT)).matches();
         }
         return host.equals("heimdall.gg") || host.endsWith(".heimdall.gg")
                 || host.equals("bifrost.gg") || host.endsWith(".bifrost.gg");
@@ -160,7 +179,9 @@ public final class PluginFeed implements FleetControls {
             } else if (c == '\n') {
                 out.append('\n');
             } else if (c == '\u00a7' || Character.isISOControl(c)
-                    || Character.getType(c) == Character.FORMAT) {
+                    || Character.getType(c) == Character.FORMAT
+                    || Character.getType(c) == Character.LINE_SEPARATOR
+                    || Character.getType(c) == Character.PARAGRAPH_SEPARATOR) {
                 continue;
             } else {
                 out.append(c);

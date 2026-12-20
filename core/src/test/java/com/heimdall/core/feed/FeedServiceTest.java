@@ -205,6 +205,11 @@ class FeedServiceTest {
                             + body + "\",\"expiresAt\":\"" + LATER + "\"}"));
             Announcement a = feed.announcements().get(0);
             assertEquals("4Red", a.title());
+            PluginFeed lines = PluginFeed.parse(payload(1, "{}",
+                    "{\"id\":\"y\",\"severity\":\"info\",\"title\":\"one\\ntwo\",\"body\":\"a\u2028b\","
+                            + "\"expiresAt\":\"" + LATER + "\"}"));
+            assertEquals("one two", lines.announcements().get(0).title());
+            assertEquals("ab", lines.announcements().get(0).body());
             assertTrue(a.body().startsWith("acbc d"), a.body());
             assertEquals(PluginFeed.MAX_BODY, a.body().length());
         }
@@ -220,6 +225,11 @@ class FeedServiceTest {
             assertFalse(PluginFeed.allowedLink("http://heimdall.gg/"));
             assertFalse(PluginFeed.allowedLink("https://heimdall.gg:444/"));
             assertFalse(PluginFeed.allowedLink("https://a@heimdall.gg/"));
+            assertFalse(PluginFeed.allowedLink("https://github.com/Bifrostdotgg/../evil/x"));
+            assertFalse(PluginFeed.allowedLink("https://github.com/Bifrostdotgg/%2e%2e/evil"));
+            assertFalse(PluginFeed.allowedLink("https://github.com/Bifrostdotgg/"));
+            assertFalse(PluginFeed.allowedLink("https://heimdall.gg/\u202Egpj.exe"));
+            assertFalse(PluginFeed.allowedLink("https://heimdall.gg\\@evil.com/"));
             PluginFeed feed = PluginFeed.parse(payload(1, "{}",
                     "{\"id\":\"x\",\"severity\":\"info\",\"title\":\"T\",\"link\":\"https://evil.example/\","
                             + "\"expiresAt\":\"" + LATER + "\"}"));
@@ -328,6 +338,39 @@ class FeedServiceTest {
             restarted.poll();
             assertNull(sentEtags.get(sentEtags.size() - 1));
             assertTrue(restarted.controls().paused());
+        }
+
+        @Test
+        @DisplayName("a stored feed older than the highest accepted serial is not used at start")
+        void olderStoredFeed() throws Exception {
+            FeedService svc = service();
+            svc.loadAtStart();
+            String old = sign(payload(2, "{\"paused\":true}"));
+            queue(old, "\"e2\"");
+            svc.poll();
+            queue(sign(payload(3, "{}")), "\"e3\"");
+            svc.poll();
+            Files.write(dir.resolve(FeedService.ENVELOPE_FILE), old.getBytes(StandardCharsets.UTF_8));
+            FeedService restarted = service();
+            restarted.loadAtStart();
+            assertSame(FleetControls.NONE, restarted.controls());
+        }
+
+        @Test
+        @DisplayName("a closed poll's late answer changes nothing")
+        void closedIgnoresLateAnswer() throws Exception {
+            FeedService svc = service();
+            svc.loadAtStart();
+            java.util.concurrent.ScheduledThreadPoolExecutor scheduler =
+                    new java.util.concurrent.ScheduledThreadPoolExecutor(1);
+            try {
+                svc.start(scheduler, Runnable::run).close();
+            } finally {
+                scheduler.shutdownNow();
+            }
+            queue(sign(payload(1, "{\"paused\":true}")), null);
+            svc.poll();
+            assertSame(FleetControls.NONE, svc.controls());
         }
 
         @Test

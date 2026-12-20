@@ -88,7 +88,7 @@ final class VelocityUpdateInstaller implements UpdateInstaller {
 
         File fallback = dataDirectory.resolve("heimdall-" + release.version() + ".jar").toFile();
         downloader.download(release.downloadUrl(), fallback, release.sha256());
-        return InstallOutcome.installed(fallback.toPath(),
+        return InstallOutcome.manual(fallback.toPath(),
                 "Downloaded " + release.version() + " to " + fallback.getAbsolutePath()
                         + " — the running jar could not be replaced automatically, so move it into "
                         + "plugins/ (replacing the old one) and restart.");

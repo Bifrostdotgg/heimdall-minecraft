@@ -197,6 +197,10 @@ final class VelocityBootstrap {
         // that start() begins resolving. A no-op unless this boot migrated something.
         MigrationBoot.scheduleImport(logger, runtime, migration);
 
+        // Last: only a generation that got this far has really started, so only now may an
+        // automatic live swap to this version be counted as a success (departure D94).
+        update.confirmStarted();
+
         logger.info("Heimdall v" + BuildConstants.VERSION + " enabled — role " + role.wireName()
                 + ", text bridge " + (text.isUsable() ? "ok" : "degraded")
                 + ", console tap " + (tapped ? "on" : "off"));

@@ -156,6 +156,11 @@ class VersionsTest {
         @Test
         @DisplayName("rc, beta and unreadable strings are pre-releases; plain and build-tagged releases are not")
         void preReleases() {
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.1rc1"));
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.1.rc1"));
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.1_beta"));
+            org.junit.jupiter.api.Assertions.assertFalse(Versions.isPreRelease("v3.1.1"));
+
             org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.0-rc.1"));
             org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("v3.0.0-rc.6-folia-experimental"));
             org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.0-beta"));

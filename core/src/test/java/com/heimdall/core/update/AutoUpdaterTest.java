@@ -241,6 +241,63 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("a swap the shell accepted but never carried out is recorded as failed")
+        void lostSwap() {
+            mode.set(AutoUpdateMode.LIVE);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals(1, hotSwap.swaps.size());
+
+            clock += AutoUpdater.SWAP_LOST_MS - 1;
+            assertFalse(auto.idleTick());
+            assertFalse(state().hasFailed("3.1.0"));
+
+            clock += 2;
+            auto.idleTick();
+
+            assertTrue(state().hasFailed("3.1.0"));
+            assertNull(state().attempt());
+            assertEquals(1, installer.reverts.get());
+            assertTrue(told.get(told.size() - 1).contains("did not happen"), told.toString());
+            assertEquals(1, hotSwap.swaps.size(), "not tried again");
+        }
+
+        @Test
+        @DisplayName("a download the restart will not load is reported, not swapped or claimed")
+        void manualStep() {
+            mode.set(AutoUpdateMode.LIVE);
+            installer.manual = true;
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+
+            auto.afterCheck();
+
+            assertTrue(hotSwap.swaps.isEmpty());
+            assertEquals("", service.installedForRestart());
+            assertTrue(told.get(0).contains("needs a hand"), told.toString());
+            assertTrue(auto.refusal(service.latestRelease()).contains("by hand"));
+            auto.afterCheck();
+            assertEquals(1, installer.calls.get(), "not downloaded again");
+        }
+
+        @Test
+        @DisplayName("a version withdrawn after its restart install is undone")
+        void withdrawnAfterRestartInstall() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+
+            assertEquals(1, installer.reverts.get());
+            assertEquals("", service.installedForRestart());
+            assertTrue(told.get(told.size() - 1).contains("withdrew"), told.toString());
+        }
+
+        @Test
         @DisplayName("live swaps straight away with players online")
         void liveSwapsNow() {
             mode.set(AutoUpdateMode.LIVE);
@@ -330,11 +387,30 @@ class AutoUpdaterTest {
             state().beginAttempt("3.1.0", CURRENT, dir.resolve("heimdall.jar"));
             published.set(release("3.1.0", SHA, TWO_DAYS_AGO));
 
-            auto(service("3.1.0")).reconcileAtStart();
+            AutoUpdater started = auto(service("3.1.0"));
+            started.reconcileAtStart();
+            assertNotNull(state().attempt(), "not a success until the core has fully started");
+
+            started.confirmStarted();
 
             assertNull(state().attempt());
             assertTrue(state().failedVersions().isEmpty());
             assertEquals(0, installer.reverts.get());
+        }
+
+        @Test
+        @DisplayName("a new core that fails late in its start is rolled back and recorded as failed")
+        void lateStartFailure() throws IOException {
+            state().beginAttempt("3.1.0", CURRENT, dir.resolve("heimdall.jar"));
+            // The new core gets as far as the updater, then throws before confirmStarted().
+            auto(service("3.1.0")).reconcileAtStart();
+            // The shell rolls back to the old core, which starts normally.
+            AutoUpdater old = auto(service(CURRENT));
+            old.reconcileAtStart();
+
+            assertTrue(state().hasFailed("3.1.0"));
+            assertEquals(1, installer.reverts.get());
+            assertNull(state().attempt());
         }
 
         @Test
@@ -446,11 +522,14 @@ class AutoUpdaterTest {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger reverts = new AtomicInteger();
         boolean canRevert = true;
+        boolean manual;
 
         @Override
         public InstallOutcome install(PluginRelease release, UpdateDownloader downloader) {
             calls.incrementAndGet();
-            return InstallOutcome.installed(dir.resolve("heimdall.jar"), "Installed.");
+            return manual
+                    ? InstallOutcome.manual(dir.resolve("heimdall-3.1.0.jar"), "Move it by hand.")
+                    : InstallOutcome.installed(dir.resolve("heimdall.jar"), "Installed.");
         }
 
         @Override

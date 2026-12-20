@@ -358,6 +358,14 @@ public final class UpdateWiring {
         public String joinNotice(HeimdallRuntime runtime) {
             return service == null ? null : service.joinNotice(settings(runtime));
         }
+
+        /**
+         * Tells the automatic updater this generation finished starting; call as the last step
+         * of the platform's enable. See {@link AutoUpdater#confirmStarted()}.
+         */
+        public void confirmStarted() {
+            auto.confirmStarted();
+        }
     }
 
     /** How {@link RemoteUpdateHandler} sends its reply, so a test can watch it without a tunnel. */
