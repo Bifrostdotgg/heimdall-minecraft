@@ -243,3 +243,29 @@ dump_log() {
     tail -n "$lines" "$file" >&2
     printf '\033[33m────────────────────────────────\033[0m\n\n' >&2
 }
+
+# BungeeCord's download URL for a bungee row's VERSION field.
+#
+# BungeeCord has no version strings. Its builds used to live on the ci.md-5.net Jenkins, which
+# was archived in 2025: that host now only redirects, and only its lastSuccessfulBuild and
+# lastStableBuild aliases still resolve (to the newest GitHub release). Every numbered build
+# under /job/BungeeCord/<n>/ answers 404, which is how the old pinned rows (2000 and 2085)
+# broke. Builds now ship as GitHub releases on SpigotMC/BungeeCord, tagged build/b<n>, and only
+# the most recent few are kept.
+#
+# So the field is either `latest`, which follows the newest release (what operators run), or a
+# bare build number for a release that is still published. Anything else is refused by both
+# scripts' --selftest, because the image would quietly fall back to its own default.
+bungee_jar_url() {
+    local version="$1"
+    if [ "${version}" = "latest" ]; then
+        printf '%s\n' "https://github.com/SpigotMC/BungeeCord/releases/latest/download/BungeeCord.jar"
+    else
+        printf '%s\n' "https://github.com/SpigotMC/BungeeCord/releases/download/build/b${version}/BungeeCord.jar"
+    fi
+}
+
+# True when a bungee row's VERSION field is one bungee_jar_url understands.
+bungee_version_ok() {
+    [ "$1" = "latest" ] || [[ "$1" =~ ^[0-9]+$ ]]
+}
