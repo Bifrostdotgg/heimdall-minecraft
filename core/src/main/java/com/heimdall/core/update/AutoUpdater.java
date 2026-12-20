@@ -369,6 +369,7 @@ public final class AutoUpdater {
         autoInstall = outcome.stamp();
         HotSwap.Staged staged = outcome.pendingSwap();
         // Read again: the mode may have changed during the download.
+        boolean wasLive = current.swapsLive();
         current = mode.get();
         if (current.swapsLive() && staged != null) {
             synchronized (pendingLock) {
@@ -380,7 +381,7 @@ public final class AutoUpdater {
             }
             return;
         }
-        if (!current.swapsLive() && staged != null) {
+        if (wasLive && !current.swapsLive() && staged != null) {
             // The mode stopped swapping live during the download: set it aside, as a held swap is,
             // so switching back still swaps it in.
             synchronized (pendingLock) {

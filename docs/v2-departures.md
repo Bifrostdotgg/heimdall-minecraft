@@ -3067,8 +3067,9 @@ it is not swapped live. A version blocked after the updater installed it for the
 install undone, unless an admin has run `/hd update` since. Each install carries a stamp from
 `UpdateService.installCount()`, and the updater only undoes or swaps in an install whose stamp is
 still current, so a manual install also drops a held automatic swap. One install runs at a time.
-A mode change away from live swapping sets a held swap aside for the restart; it is offered again
-if the mode goes back while its install is still current. The proxy installers back up the
+A mode change away from live swapping, while the swap is held or during its download, sets it
+aside for the restart; it is offered again if the mode goes back while its install is still
+current. A plain restart-mode install is never swapped in later. The proxy installers back up the
 jar in `plugins/` only until they first replace it, and only when its plugin.yml names the running
 version, so a backup is never of another version; with none, an undo says so.
 
