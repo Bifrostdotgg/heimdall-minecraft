@@ -31,7 +31,7 @@ import java.util.function.Supplier;
  * <p>Two timestamps per entry, and the difference between them is the whole design (v2, issue
  * #771). {@code cacheExpiry} slides forward on ordinary activity via {@link #extendOnEvent};
  * {@code lastVerified} moves <strong>only</strong> when the bot actually confirmed the value, in
- * {@link #record} or {@link #reconcile}. A read serves the entry only while
+ * {@link #record}, {@link #reconcile} or {@link #confirmUnchanged} (a 304 to the stored ETag). A read serves the entry only while
  *
  * <pre>now &lt;= min(cacheExpiry, lastVerified + maxExtensionMs)</pre>
  *
@@ -135,7 +135,9 @@ public final class MirrorStore<T> implements AutoCloseable {
             return null;
         }
         if (policy.now() > effectiveExpiry(entry)) {
-            entries.remove(key, entry);
+            if (entries.remove(key, entry)) {
+                expiredOut();
+            }
             file.markDirty();
             return null;
         }
@@ -193,9 +195,9 @@ public final class MirrorStore<T> implements AutoCloseable {
             @Override
             public MirrorEntry<T> apply(String unused, MirrorEntry<T> existing) {
                 if (existing == null) {
-                    return new MirrorEntry<T>(value, now, now + policy.windowMs(), now);
+                    return new MirrorEntry<T>(value, now, policy.expiryFrom(now), now);
                 }
-                return verify(existing, value, now, now + policy.windowMs());
+                return verify(existing, value, now, policy.expiryFrom(now));
             }
         });
         file.markDirty();
@@ -321,13 +323,13 @@ public final class MirrorStore<T> implements AutoCloseable {
                 public MirrorEntry<T> apply(String unused, MirrorEntry<T> existing) {
                     if (existing == null) {
                         added.incrementAndGet();
-                        return new MirrorEntry<T>(value, now, now + policy.windowMs(), now);
+                        return new MirrorEntry<T>(value, now, policy.expiryFrom(now), now);
                     }
                     updated.incrementAndGet();
                     // Refresh the window from this verification, but never shrink an entry a recent
                     // event already slid further forward.
                     return verify(existing, value, now,
-                            Math.max(existing.cacheExpiry(), policy.cap(now + policy.windowMs(), now)));
+                            Math.max(existing.cacheExpiry(), policy.cap(policy.expiryFrom(now), now)));
                 }
             });
         }
@@ -347,6 +349,42 @@ public final class MirrorStore<T> implements AutoCloseable {
     }
 
     /**
+     * Applies a "nothing changed" answer from the bot: an HTTP 304 to the stored ETag.
+     *
+     * <p>The bot's tag covers the whole authoritative set, so a 304 says the mirror still holds
+     * exactly what the bot would send, and is as much a verification as a {@link #reconcile} of
+     * the same set. Every held entry is re-verified the way that reconcile would: {@code
+     * lastVerified} moves to now and the expiry is renewed, never shrunk.
+     *
+     * <p>Without this a mirror on a server that never restarts runs out on a timer. Every entry
+     * reaches its ceiling a day after the last real change, while each poll goes on answering 304,
+     * so nothing ever puts them back. On the punishment mirror that meant a banned player got in.
+     *
+     * <p>Call it only on a 304 to the ETag this mirror holds. A 304 to any other tag confirms some
+     * other set.
+     *
+     * @return how many entries were renewed
+     */
+    public int confirmUnchanged() {
+        final long now = policy.now();
+        final AtomicInteger renewed = new AtomicInteger();
+        for (String key : new HashSet<String>(entries.keySet())) {
+            entries.computeIfPresent(key, new BiFunction<String, MirrorEntry<T>, MirrorEntry<T>>() {
+                @Override
+                public MirrorEntry<T> apply(String unused, MirrorEntry<T> existing) {
+                    renewed.incrementAndGet();
+                    return verify(existing, existing.value(), now,
+                            Math.max(existing.cacheExpiry(), policy.cap(policy.expiryFrom(now), now)));
+                }
+            });
+        }
+        if (renewed.get() > 0) {
+            file.markDirty();
+        }
+        return renewed.get();
+    }
+
+    /**
      * Drops every entry past its effective expiry.
      *
      * <p>Reads evict lazily; this is the periodic sweep for entries nobody is asking about, which
@@ -358,20 +396,26 @@ public final class MirrorStore<T> implements AutoCloseable {
         long now = policy.now();
         int removed = 0;
         for (Map.Entry<String, MirrorEntry<T>> entry : entries.entrySet()) {
-            if (now > effectiveExpiry(entry.getValue())) {
-                entries.remove(entry.getKey(), entry.getValue());
+            if (now > effectiveExpiry(entry.getValue())
+                    && entries.remove(entry.getKey(), entry.getValue())) {
                 removed++;
             }
         }
         if (removed > 0) {
+            expiredOut();
             file.markDirty();
             logger.debug("Swept " + removed + " expired mirror entries from " + file.name());
         }
         return removed;
     }
 
-    /** Empties the mirror, ETag included — the next fetch must be a full one. */
-    /** Drops one key. Used when a punishment is revoked. */
+    /**
+     * Drops one key. Used when a punishment is revoked.
+     *
+     * <p>Keeps the ETag, unlike an expiry: an eviction mirrors a change the bot is being told
+     * about, so its next answer carries a different tag anyway, and a 304 before then is right to
+     * leave the key gone.
+     */
     public void evict(String key) {
         if (key == null) return;
         if (entries.remove(key) != null) {
@@ -379,6 +423,7 @@ public final class MirrorStore<T> implements AutoCloseable {
         }
     }
 
+    /** Empties the mirror, ETag included: the next fetch must be a full one. */
     public void clear() {
         entries.clear();
         lastEtag = null;
@@ -434,6 +479,22 @@ public final class MirrorStore<T> implements AutoCloseable {
     private MirrorEntry<T> verify(MirrorEntry<T> existing, T value, long now, long proposedExpiry) {
         long verifiedAt = Math.max(existing.lastVerified(), now);
         return existing.verified(value, verifiedAt, policy.cap(proposedExpiry, verifiedAt));
+    }
+
+    /**
+     * An entry just ran out on its timer, so the ETag no longer describes what is held.
+     *
+     * <p>The tag means "the mirror holds exactly what the bot last sent". Once an entry has
+     * expired out that is false, but the bot would keep answering 304 to it, and the missing entry
+     * would stay missing until some unrelated change moved the tag. Dropping it costs one full
+     * pull on the next poll, which puts the entry back if the bot still has it. The same rule as a
+     * partial {@link #restore}.
+     */
+    private void expiredOut() {
+        if (lastEtag != null) {
+            lastEtag = null;
+            logger.debug("an entry in " + file.name() + " expired; the next poll pulls in full");
+        }
     }
 
     /** See {@link MirrorPolicy#effectiveExpiry} — the ceiling rule itself lives on the policy. */

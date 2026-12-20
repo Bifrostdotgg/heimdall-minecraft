@@ -451,6 +451,157 @@ class MirrorStoreTest {
     // ── New in v3 ────────────────────────────────────────────────────────────
 
     @Nested
+    @DisplayName("a 304: the bot confirmed the set is unchanged")
+    class NotModified {
+
+        @Test
+        @DisplayName("entries still read back after more than a day of 304s")
+        void entriesOutliveTheCeilingWhileThePollsSayNothingChanged(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID, UUID2));
+            mirror.setLastEtag("\"etag-1\"");
+
+            // A poll every five minutes for 25 hours, every one of them a 304. The ceiling is
+            // 24 hours from the last real verification, so without the renewal every entry ran
+            // out a day after the last change to the set.
+            for (int i = 0; i < 25 * 12; i++) {
+                clock.advanceMinutes(5);
+                mirror.confirmUnchanged();
+            }
+
+            assertEquals(USER, mirror.get(UUID), "a 304 is a verification of the whole set");
+            assertEquals(USER, mirror.get(UUID2));
+            assertEquals("\"etag-1\"", mirror.lastEtag(), "and the tag still names what is held");
+        }
+
+        @Test
+        @DisplayName("without the renewal the same day of 304s loses every entry (the bug)")
+        void withoutTheRenewalTheyRunOut(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+
+            clock.advanceHours(25);
+
+            assertNull(mirror.get(UUID), "the control: the ceiling is real, so the test above is not "
+                    + "passing by accident");
+        }
+
+        @Test
+        @DisplayName("the renewal moves lastVerified, and never shrinks an expiry an event pushed out")
+        void renewalIsAVerification(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.extendOnEvent(UUID, 3 * ONE_HOUR);
+            long extended = mirror.rawEntry(UUID).cacheExpiry();
+
+            clock.advanceMinutes(5);
+            assertEquals(1, mirror.confirmUnchanged());
+
+            MirrorEntry<String> entry = mirror.rawEntry(UUID);
+            assertEquals(clock.now(), entry.lastVerified());
+            assertEquals(extended, entry.cacheExpiry(),
+                    "the three-hour extension outlasts a fresh one-hour window, so it stands");
+        }
+
+        @Test
+        @DisplayName("an entry expiring drops the ETag, so the next poll pulls in full")
+        void expiryDropsTheEtag(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+
+            clock.advanceHours(2);
+            assertNull(mirror.get(UUID));
+
+            assertNull(mirror.lastEtag(), "a 304 against this tag would leave the entry gone for good: "
+                    + "the bot answers 304 because its set did not change, and the mirror's did");
+        }
+
+        @Test
+        @DisplayName("the periodic sweep drops the ETag too")
+        void sweepDropsTheEtag(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+
+            clock.advanceHours(2);
+            assertEquals(1, mirror.sweepExpired());
+
+            assertNull(mirror.lastEtag());
+        }
+
+        @Test
+        @DisplayName("a revoke's eviction keeps the ETag")
+        void evictionKeepsTheEtag(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+
+            mirror.evict(UUID);
+
+            assertEquals("\"etag-1\"", mirror.lastEtag(),
+                    "the bot is being told about the revoke, and its next tag will differ");
+        }
+    }
+
+    @Nested
+    @DisplayName("a mirror with no timed expiry")
+    class NoTimedExpiry {
+
+        private MirrorStore<String> openUntimed(Path dir) {
+            return MirrorStore.builder(logger, file(dir), String.class)
+                    .policy(MirrorPolicy.builder()
+                            .noTimedExpiry()
+                            .saveDebounceMs(0)
+                            .clock(clock)
+                            .build())
+                    .scheduler(scheduler)
+                    .open();
+        }
+
+        @Test
+        @DisplayName("keeps serving its entries with no contact from the bot at all")
+        void servesThroughAnOutage(@TempDir Path dir) {
+            MirrorStore<String> mirror = openUntimed(dir);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+
+            clock.advanceHours(24 * 30);
+
+            assertEquals(USER, mirror.get(UUID), "a bot outage must not mean nobody is banned");
+            assertEquals(0, mirror.sweepExpired());
+            assertEquals("\"etag-1\"", mirror.lastEtag());
+        }
+
+        @Test
+        @DisplayName("an entry written under a timed policy does not expire once loaded under this one")
+        void ignoresAnExpiryWrittenByATimedPolicy(@TempDir Path dir) {
+            MirrorStore<String> timed = open(dir, 24);
+            timed.reconcile(authoritative(UUID));
+            timed.close();
+
+            MirrorStore<String> mirror = openUntimed(dir);
+            clock.advanceHours(48);
+
+            assertEquals(USER, mirror.get(UUID),
+                    "a file from a version with a 24 hour window is read under today's rules");
+        }
+
+        @Test
+        @DisplayName("still prunes on reconcile, which is how a lifted ban leaves")
+        void stillPrunes(@TempDir Path dir) {
+            MirrorStore<String> mirror = openUntimed(dir);
+            mirror.reconcile(authoritative(UUID, UUID2));
+
+            mirror.reconcile(authoritative(UUID2));
+
+            assertNull(mirror.get(UUID));
+            assertEquals(USER, mirror.get(UUID2));
+        }
+    }
+
+    @Nested
     @DisplayName("persistence")
     class Persistence {
 

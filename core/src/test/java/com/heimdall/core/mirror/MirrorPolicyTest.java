@@ -104,4 +104,25 @@ class MirrorPolicyTest {
         assertEquals(0L, policy.saveDebounceMs());
         assertFalse(policy.isExtensionBounded());
     }
+
+    @Test
+    @DisplayName("no timed expiry: every entry is good forever, and the ceiling is off")
+    void noTimedExpiry() {
+        MirrorPolicy policy = MirrorPolicy.builder().windowMinutes(60).maxExtensionHours(24)
+                .noTimedExpiry().build();
+
+        assertFalse(policy.expiresOnATimer());
+        assertFalse(policy.isExtensionBounded());
+        assertEquals(Long.MAX_VALUE, policy.effectiveExpiry(VERIFIED + HOUR, VERIFIED),
+                "the written expiry is ignored on read, so an older file cannot run out either");
+    }
+
+    @Test
+    @DisplayName("expiryFrom saturates rather than wrapping into the past")
+    void expiryFromSaturates() {
+        MirrorPolicy policy = MirrorPolicy.builder().windowMs(Long.MAX_VALUE).build();
+
+        assertEquals(Long.MAX_VALUE, policy.expiryFrom(VERIFIED));
+        assertEquals(VERIFIED + HOUR, bounded(6).expiryFrom(VERIFIED));
+    }
 }

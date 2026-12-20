@@ -198,6 +198,11 @@ final class WhitelistMirrorService {
                 // Still a successful sync: the bot confirmed the mirror is current, which is exactly
                 // what the age in adminStats() is claiming. Not stamping it here would make a server
                 // whose whitelist never changes look like one whose polls have been failing for days.
+                //
+                // And the entries are renewed, not just the timestamp. The tag covers the whole set,
+                // so a 304 verifies every entry as much as a reconcile would; without the renewal
+                // the whole mirror ran out at the ceiling on a server whose whitelist never changed.
+                mirror.confirmUnchanged();
                 lastSyncAtMs = System.currentTimeMillis();
                 logger.debug(() -> "whitelist unchanged since the last sync (" + mirror.stats() + ")");
                 return;

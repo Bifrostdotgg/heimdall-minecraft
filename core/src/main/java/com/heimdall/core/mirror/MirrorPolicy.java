@@ -34,8 +34,10 @@ public final class MirrorPolicy {
     private final long maxExtensionMs;
     private final long saveDebounceMs;
     private final LongSupplier clock;
+    private final boolean timedExpiry;
 
     private MirrorPolicy(Builder builder) {
+        this.timedExpiry = builder.timedExpiry;
         this.windowMs = Math.max(0, builder.windowMs);
         this.maxExtensionMs = Math.max(0, builder.maxExtensionMs);
         this.saveDebounceMs = Math.max(0, builder.saveDebounceMs);
@@ -56,9 +58,30 @@ public final class MirrorPolicy {
         return maxExtensionMs;
     }
 
-    /** Whether the extension ceiling is in force. */
+    /** Whether the extension ceiling is in force. Never, for a mirror with no timed expiry. */
     public boolean isExtensionBounded() {
-        return maxExtensionMs > 0;
+        return timedExpiry && maxExtensionMs > 0;
+    }
+
+    /**
+     * Whether entries stop being served once their time is up.
+     *
+     * <p>False for a mirror built with {@link Builder#noTimedExpiry()}: there an entry leaves only
+     * when something removes it (a reconcile that omits it, an eviction), never because a clock
+     * moved. That is the right shape for state whose stale copy fails closed, such as a ban list,
+     * and the wrong one for state whose stale copy grants access, such as a whitelist.
+     */
+    public boolean expiresOnATimer() {
+        return timedExpiry;
+    }
+
+    /**
+     * The expiry a verification at {@code now} would give an entry, before the ceiling.
+     *
+     * <p>Saturating, so a very long window cannot wrap into the past.
+     */
+    public long expiryFrom(long now) {
+        return saturatingAdd(now, windowMs);
     }
 
     /**
@@ -88,6 +111,11 @@ public final class MirrorPolicy {
      * @param lastVerified when the bot last confirmed the entry
      */
     public long effectiveExpiry(long cacheExpiry, long lastVerified) {
+        if (!timedExpiry) {
+            // Read-side too, not only on write: a file written under a timed policy (an older
+            // version's 24 hour window) must not expire under this one.
+            return Long.MAX_VALUE;
+        }
         if (!isExtensionBounded()) {
             return cacheExpiry;
         }
@@ -124,6 +152,9 @@ public final class MirrorPolicy {
 
     @Override
     public String toString() {
+        if (!timedExpiry) {
+            return "MirrorPolicy{no timed expiry, saveDebounceMs=" + saveDebounceMs + "}";
+        }
         return "MirrorPolicy{windowMs=" + windowMs
                 + ", maxExtensionMs=" + (isExtensionBounded() ? String.valueOf(maxExtensionMs) : "unbounded")
                 + ", saveDebounceMs=" + saveDebounceMs + "}";
@@ -136,8 +167,19 @@ public final class MirrorPolicy {
         private long maxExtensionMs = TimeUnit.HOURS.toMillis(24);
         private long saveDebounceMs = TimeUnit.SECONDS.toMillis(5);
         private LongSupplier clock;
+        private boolean timedExpiry = true;
 
         private Builder() {
+        }
+
+        /**
+         * Entries never expire on a timer; the window and the ceiling are ignored.
+         *
+         * <p>For a mirror whose stale copy fails closed. See {@link MirrorPolicy#expiresOnATimer()}.
+         */
+        public Builder noTimedExpiry() {
+            this.timedExpiry = false;
+            return this;
         }
 
         public Builder windowMs(long value) {
