@@ -83,6 +83,7 @@ class AutoUpdaterTest {
                 .controls(() -> fleet)
                 .nobodyOnline(empty::get)
                 .clock(() -> clock)
+                .ticker(() -> clock * 1_000_000L)
                 .io(Runnable::run)
                 .admins(told::add)
                 .commandLabel(() -> "hd")
@@ -295,6 +296,54 @@ class AutoUpdaterTest {
             assertEquals(1, installer.reverts.get());
             assertEquals("", service.installedForRestart());
             assertTrue(told.get(told.size() - 1).contains("withdrew"), told.toString());
+        }
+
+        @Test
+        @DisplayName("a withdrawn restart install is undone even while a newer hotfix soaks")
+        void withdrawnWhileHotfixSoaks() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            fleet.blocked.add("3.1.0");
+            published.set(release("3.1.1", SHA, AN_HOUR_AGO));
+            service.checkNow();
+            auto.afterCheck();
+
+            assertEquals(1, installer.reverts.get());
+            assertEquals("", service.installedForRestart());
+            assertEquals(1, installer.calls.get(), "the hotfix still waits out its soak");
+        }
+
+        @Test
+        @DisplayName("a core still starting from a swap installs and swaps nothing until confirmed")
+        void nothingBeforeConfirm() throws IOException {
+            state().beginAttempt("3.1.0", CURRENT, dir.resolve("heimdall.jar"));
+            published.set(release("3.1.1", SHA, TWO_DAYS_AGO));
+            UpdateService service = service("3.1.0");
+            service.checkNow();
+            AutoUpdater auto = auto(service);
+            auto.reconcileAtStart();
+
+            auto.afterCheck();
+            assertEquals(0, installer.calls.get());
+            assertEquals("3.1.0", state().attempt().version());
+
+            auto.confirmStarted();
+            auto.afterCheck();
+            assertEquals(1, installer.calls.get());
+        }
+
+        @Test
+        @DisplayName("clearing an attempt by version leaves another swap's record alone")
+        void conditionalClear() throws IOException {
+            AutoUpdateState state = state();
+            state.beginAttempt("3.1.0", CURRENT, dir.resolve("heimdall.jar"));
+            state.clearAttempt("3.1.1");
+            assertEquals("3.1.0", state.attempt().version());
+            state.clearAttempt("v3.1.0");
+            assertNull(state.attempt());
         }
 
         @Test

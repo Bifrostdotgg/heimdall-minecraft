@@ -221,13 +221,13 @@ final class BukkitBootstrap {
         // that start() is what begins resolving. A no-op unless this boot migrated something.
         MigrationBoot.scheduleImport(logger, runtime, migration);
 
-        // Last: only a generation that got this far has really started, so only now may an
-        // automatic live swap to this version be counted as a success (departure D94).
-        update.confirmStarted();
-
         logger.info("Heimdall v" + BuildConstants.VERSION + " enabled — role " + role.wireName()
                 + ", ticks via " + ticks.describe() + ", scheduler " + platform.schedulerKind()
                 + ", console tap " + (tapped ? "on" : "off"));
+
+        // Last: only a generation that got this far has really started, so only now may an
+        // automatic live swap to this version be counted as a success (departure D94).
+        update.confirmStarted();
     }
 
     /**

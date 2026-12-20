@@ -238,7 +238,9 @@ public final class FeedService {
         return Registration.once(new Runnable() {
             @Override
             public void run() {
-                FeedService.this.closed = true;
+                synchronized (lock) {
+                    FeedService.this.closed = true;
+                }
                 synchronized (handleLock) {
                     closed[0] = true;
                     if (handle[0] != null) {
