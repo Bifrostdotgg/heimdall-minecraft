@@ -3041,6 +3041,38 @@ that nothing was revoked, rather than "no active ban". `/unbanip <player|address
 `heimdall.punishments.unbanip`) lifts the IP ban on a player's last address, whichever account it
 was issued on, so an alt caught by a ban can be let in by its own name.
 
+### D94 - opt-in automatic updates, and a signed feed that can hold them back
+
+**New in 3.1.0.**
+
+**Before:** the plugin only ever told admins a release existed; installing it was `/hd update` by
+hand on every server. Bifrost had no way to reach admins in game, or to stop a bad release
+spreading, short of shipping another release.
+**Now:** `/hd autoupdate off|restart|empty|live` (saved as `updatesAuto` in `bootstrap.yml`).
+`restart` installs for the next restart; `empty` also swaps live once nobody is online; `live`
+swaps at once, for proxies. `AutoUpdater` runs after each periodic check and refuses a
+pre-release (decided from the version string, so it holds while the bot serves release
+candidates), a release without a checksum, one that already failed here, and anything younger than
+24 hours. Before a live swap it writes `auto-update.properties`; the next core reconciles that
+record at start, because the core that asked for the swap is the one replaced. A failed swap is
+recorded, the restart install is undone (`UpdateInstaller.revert`; the proxies back the running jar
+up as `backup/previous.jar` before overwriting it) and admins are told. Unset, `/hd version`, `/hd update`
+and a weekly join reminder mention the command.
+
+The feed (`com.heimdall.core.feed`) is fetched unauthenticated from
+`https://api.bifrost.gg/plugin/feed` at start and every six hours with jitter, with
+`If-None-Match`, a 10 s timeout and a 64 KiB cap. It is an envelope around a payload signed with
+ECDSA P-256 / SHA-256 (Java 8 has no Ed25519), verified against `FeedKeys`, compiled in: control of
+the hosting or the DNS is not enough to message the fleet. A serial that only goes up stops a
+replay of an older signed feed. It carries only announcements (plain text, rendered with
+`Component.text`, links shown as text and only for heimdall.gg, bifrost.gg and
+github.com/Bifrostdotgg) and four switches the updater reads as `FleetControls`: `paused`,
+`blockedVersions`, `urgentVersions` (skip the soak) and `minimumVersion` (a stronger notice). None
+of them can make a server install anything it would not have installed by hand, and none applies
+to `/hd update`. No feed, or an unreachable one, is "no controls": an outage alone never stops an
+update. `announcementsEnabled: false` turns all of it off. The feed is written on the license
+system's `/admin/plugin-feed` page (Heimdall repo) and cached by the gateway.
+
 ---
 
 ## Structure
