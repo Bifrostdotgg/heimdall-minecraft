@@ -1,0 +1,658 @@
+package com.heimdall.core.update;
+
+import com.heimdall.core.http.model.PluginRelease;
+import com.heimdall.core.log.HeimdallLogger;
+import com.heimdall.core.util.Registration;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+
+/**
+ * Installs a newer stable release by itself, for a server whose admin opted in (departure D94).
+ *
+ * <p>Sits on top of {@link UpdateService} and adds three things it does not have: rules about
+ * <em>which</em> releases may go in without a person, a decision about <em>when</em> a live swap
+ * runs, and a memory, on disk, of how the last live swap went.
+ *
+ * <h2>The rules</h2>
+ *
+ * <p>Checked against the release the periodic check published, in {@link #refusal}. A release is
+ * installed automatically only when every one holds: it is not a pre-release (decided from the
+ * version string, so it holds while the bot serves release candidates), it was published with a
+ * SHA-256, it has not failed to start here before, Bifrost has not paused automatic updates or
+ * blocked this version, and it was published at least {@link #SOAK_MS} ago unless Bifrost marked it
+ * urgent. {@code /hd update} by hand applies none of these.
+ *
+ * <h2>When the swap runs</h2>
+ *
+ * <p>{@link AutoUpdateMode#RESTART} never swaps. {@link AutoUpdateMode#LIVE} swaps as soon as the
+ * release is installed. {@link AutoUpdateMode#EMPTY} holds the swap until nobody is online, checked
+ * every {@link #IDLE_CHECK_MS}; a server that never empties gets the release at its next restart,
+ * because it was installed for that restart first. Every mode installs for the restart before it
+ * swaps, so the running core and the jar on disk agree whichever happens first.
+ *
+ * <h2>Knowing whether a swap worked</h2>
+ *
+ * <p>The core that asks for a swap does not survive it. So before asking, it writes the attempt to
+ * {@link AutoUpdateState}, and the next core to start answers it in {@link #reconcileAtStart()}:
+ * running the attempted version (or newer) means it worked; running anything older means the swap
+ * rolled back. A rolled-back version is remembered as failed and never tried automatically again,
+ * and its restart install is undone where the platform can, so the next restart does not load a
+ * core that already failed once.
+ *
+ * <h2>Threading</h2>
+ *
+ * <p>{@link #afterCheck()} runs on the scheduler after each periodic check and hands the download
+ * to {@code io}; one install runs at a time. {@link #idleTick()} runs on the scheduler and only reads
+ * memory and the online list before deciding. Nothing here blocks a server thread or throws.
+ */
+public final class AutoUpdater {
+
+    /** How long a release must have been published before it is installed automatically. */
+    public static final long SOAK_MS = TimeUnit.HOURS.toMillis(24);
+
+    /** How often an empty-server swap is reconsidered. */
+    public static final long IDLE_CHECK_MS = TimeUnit.MINUTES.toMillis(1);
+
+    /** How often a joining admin is reminded that automatic updates exist, at most. */
+    public static final long REMINDER_INTERVAL_MS = TimeUnit.DAYS.toMillis(7);
+
+    /** How many refused swap requests before a staged swap is left to the restart. */
+    static final int MAX_SWAP_REFUSALS = 5;
+
+    /** Where a line for admins goes: online admins and the console. */
+    public interface Admins {
+
+        /** Tells every online admin and the console. Never throws. */
+        void tell(String line);
+    }
+
+    private final HeimdallLogger logger;
+    private final UpdateService service;
+    private final AutoUpdateState state;
+    private final Supplier<AutoUpdateMode> mode;
+    private final Supplier<FleetControls> controls;
+    private final BooleanSupplier nobodyOnline;
+    private final LongSupplier clock;
+    private final Executor io;
+    private final Admins admins;
+    private final Supplier<String> commandLabel;
+
+    private final AtomicBoolean installing = new AtomicBoolean();
+    private final Object pendingLock = new Object();
+    private Pending pending;
+
+    /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
+    private volatile String lastRefused = "";
+
+    /** A line every joining admin sees until something replaces it: a failed swap, say. */
+    private volatile String standingNotice = "";
+
+    private AutoUpdater(Builder builder) {
+        if (builder.logger == null || builder.service == null || builder.state == null
+                || builder.io == null || builder.admins == null) {
+            throw new IllegalArgumentException("logger, service, state, io and admins are required");
+        }
+        this.logger = builder.logger;
+        this.service = builder.service;
+        this.state = builder.state;
+        this.mode = builder.mode == null ? constant(AutoUpdateMode.UNSET) : builder.mode;
+        this.controls = builder.controls == null ? constant(FleetControls.NONE) : builder.controls;
+        this.nobodyOnline = builder.nobodyOnline == null ? () -> false : builder.nobodyOnline;
+        this.clock = builder.clock == null ? System::currentTimeMillis : builder.clock;
+        this.io = builder.io;
+        this.admins = builder.admins;
+        this.commandLabel = builder.commandLabel == null ? constant("hd") : builder.commandLabel;
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    // ── At start ─────────────────────────────────────────────────────────────
+
+    /**
+     * Answers a live swap an earlier core asked for. Call once, as this core starts, before the
+     * first check. Blocking (a file read, and a jar copy on a rollback); never throws.
+     */
+    public void reconcileAtStart() {
+        try {
+            AutoUpdateState.Attempt attempt = state.attempt();
+            if (attempt == null) {
+                return;
+            }
+            String running = service.currentVersion();
+            if (Versions.compare(running, attempt.version()) >= 0) {
+                state.clearAttempt();
+                logger.info("Heimdall updated itself to " + running + " automatically (from "
+                        + attempt.from() + ").");
+                return;
+            }
+            state.markFailed(attempt.version());
+            boolean reverted = !attempt.target().isEmpty()
+                    && service.revertInstall(Paths.get(attempt.target()));
+            String line = "The automatic update to Heimdall " + attempt.version()
+                    + " failed to start and was rolled back to " + running + ". "
+                    + (reverted
+                            ? "Its restart install was undone too, so a restart keeps " + running + ". "
+                            : "Check plugins/ before restarting: the " + attempt.version()
+                                    + " jar may still be there and would load on the next restart. ")
+                    + "It will not be installed automatically again; the console has the error.";
+            standingNotice = line;
+            admins.tell(line);
+        } catch (RuntimeException broken) {
+            logger.error("could not read back the last automatic update", broken);
+        }
+    }
+
+    /** The boot console line for a server that has not chosen a mode, or nothing. */
+    public void remindAtStart() {
+        String line = reminder();
+        if (line != null) {
+            logger.info(line);
+        }
+    }
+
+    // ── The periodic hook ────────────────────────────────────────────────────
+
+    /**
+     * Runs after every periodic check: installs what the check found, if the rules allow, and
+     * reconsiders a held swap. Never blocks for the download (that goes to {@code io}); never
+     * throws.
+     */
+    public void afterCheck() {
+        try {
+            AutoUpdateMode current = mode.get();
+            if (!current.installs()) {
+                return;
+            }
+            PluginRelease release = service.latestRelease();
+            if (release == null || !service.isUpdateAvailable()) {
+                return;
+            }
+            final String version = Versions.normalize(release.version());
+            if (version.equals(service.installedForRestart())) {
+                idleTick();
+                return;
+            }
+            String refused = refusal(release);
+            if (refused != null) {
+                if (!version.equals(lastRefused)) {
+                    lastRefused = version;
+                    logger.info("Heimdall " + version + " is not being installed automatically: "
+                            + refused + ". /" + commandLabel.get() + " update installs it by hand.");
+                }
+                return;
+            }
+            final PluginRelease vetted = release;
+            if (!installing.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                io.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            install(vetted);
+                        } finally {
+                            installing.set(false);
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException shuttingDown) {
+                installing.set(false);
+            }
+        } catch (RuntimeException broken) {
+            logger.error("the automatic update step failed", broken);
+        }
+    }
+
+    /**
+     * Why {@code release} may not be installed automatically, or {@code null} when it may.
+     * Package-private for tests.
+     */
+    String refusal(PluginRelease release) {
+        String version = Versions.normalize(release.version());
+        if (Versions.isPreRelease(version)) {
+            return "it is a pre-release";
+        }
+        if (release.sha256() == null || release.sha256().trim().isEmpty()) {
+            return "it was published without a checksum, so it cannot be verified";
+        }
+        if (state.hasFailed(version)) {
+            return "it failed to start on this server before";
+        }
+        FleetControls fleet = fleet();
+        if (fleet.paused()) {
+            return "Heimdall has paused automatic updates for now";
+        }
+        if (fleet.blocked(version)) {
+            return "Heimdall has withdrawn this version from automatic updates";
+        }
+        if (!fleet.urgent(version)) {
+            Long published = publishedAtMs(release.publishedAt());
+            if (published == null) {
+                return "its publish time is unknown, so its 24 hour wait cannot be counted";
+            }
+            if (clock.getAsLong() - published < SOAK_MS) {
+                return "it was published less than 24 hours ago, and automatic updates wait a day";
+            }
+        }
+        return null;
+    }
+
+    private void install(PluginRelease release) {
+        String version = Versions.normalize(release.version());
+        AutoUpdateMode current = mode.get();
+        if (!current.installs()) {
+            return;
+        }
+        InstallOutcome outcome = service.install(release);
+        if (!outcome.installed()) {
+            logger.warn("the automatic update to " + version + " failed: " + outcome.message());
+            if (!version.equals(lastRefused)) {
+                lastRefused = version;
+                admins.tell("The automatic update to Heimdall " + version + " failed: "
+                        + outcome.message());
+            }
+            return;
+        }
+        standingNotice = "";
+        HotSwap.Staged staged = outcome.pendingSwap();
+        if (current.swapsLive() && staged != null) {
+            synchronized (pendingLock) {
+                pending = new Pending(version, outcome.target(), staged);
+            }
+            if (!idleTick()) {
+                admins.tell("Heimdall " + version + " was installed automatically. It loads on the "
+                        + "next restart, or is swapped in live the next time nobody is online.");
+            }
+            return;
+        }
+        String live = current.swapsLive()
+                ? " It cannot be swapped in live, so it waits for the restart." : "";
+        admins.tell("Heimdall " + version + " was installed automatically and loads on the next "
+                + "restart." + live);
+    }
+
+    // ── The held swap ────────────────────────────────────────────────────────
+
+    /**
+     * Starts the held swap if its mode and the server allow it now. Runs every
+     * {@link #IDLE_CHECK_MS} and after an install. Never throws.
+     *
+     * @return whether a swap was requested and accepted
+     */
+    public boolean idleTick() {
+        Pending held;
+        synchronized (pendingLock) {
+            held = pending;
+        }
+        if (held == null) {
+            return false;
+        }
+        try {
+            AutoUpdateMode current = mode.get();
+            if (!current.swapsLive()) {
+                return false;
+            }
+            FleetControls fleet = fleet();
+            if (fleet.blocked(held.version)) {
+                drop(held);
+                boolean reverted = service.revertInstall(held.target);
+                admins.tell("Heimdall withdrew " + held.version + " from automatic updates before it "
+                        + "was swapped in. " + (reverted
+                                ? "Its restart install was undone."
+                                : "It is still installed for the next restart."));
+                return false;
+            }
+            if (fleet.paused()) {
+                return false;
+            }
+            if (current == AutoUpdateMode.EMPTY && !empty()) {
+                return false;
+            }
+            synchronized (pendingLock) {
+                if (pending != held) {
+                    return false;
+                }
+                pending = null;
+            }
+            return swap(held);
+        } catch (RuntimeException broken) {
+            logger.error("the automatic live swap step failed", broken);
+            return false;
+        }
+    }
+
+    private boolean swap(Pending held) {
+        try {
+            state.beginAttempt(held.version, service.currentVersion(), held.target);
+        } catch (IOException notRecorded) {
+            // Without the record nobody could tell afterwards whether the swap worked, so a core
+            // that failed to start would be tried again at every restart. The restart has it anyway.
+            logger.warn("not swapping " + held.version + " in live: could not record the attempt ("
+                    + notRecorded.getMessage() + "); it loads on the next restart");
+            return false;
+        }
+        boolean accepted;
+        try {
+            accepted = held.staged.swap(null);
+        } catch (RuntimeException broken) {
+            accepted = false;
+        }
+        if (accepted) {
+            logger.info("swapping in Heimdall " + held.version + " automatically; logins pause for a "
+                    + "few seconds");
+            return true;
+        }
+        state.clearAttempt();
+        held.refusals++;
+        if (held.refusals < MAX_SWAP_REFUSALS) {
+            synchronized (pendingLock) {
+                if (pending == null) {
+                    pending = held;
+                }
+            }
+        } else {
+            logger.warn("gave up swapping " + held.version + " in live after " + held.refusals
+                    + " refused requests; it loads on the next restart");
+        }
+        return false;
+    }
+
+    private void drop(Pending held) {
+        synchronized (pendingLock) {
+            if (pending == held) {
+                pending = null;
+            }
+        }
+    }
+
+    private boolean empty() {
+        try {
+            return nobodyOnline.getAsBoolean();
+        } catch (RuntimeException unknown) {
+            // The online list could not be read. Not knowing is not "nobody": swap later.
+            return false;
+        }
+    }
+
+    /**
+     * Starts {@link #idleTick()} every {@link #IDLE_CHECK_MS} on {@code scheduler}.
+     *
+     * @return the handle that stops it; {@link Registration#NONE} if the scheduler is shutting down
+     */
+    public Registration startIdleChecks(ScheduledExecutorService scheduler) {
+        try {
+            final ScheduledFuture<?> handle = scheduler.scheduleAtFixedRate(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        idleTick();
+                    } catch (RuntimeException broken) {
+                        logger.error("the automatic live swap check failed", broken);
+                    }
+                }
+            }, IDLE_CHECK_MS, IDLE_CHECK_MS, TimeUnit.MILLISECONDS);
+            return Registration.once(new Runnable() {
+                @Override
+                public void run() {
+                    handle.cancel(false);
+                }
+            });
+        } catch (RejectedExecutionException shuttingDown) {
+            return Registration.NONE;
+        }
+    }
+
+    // ── What admins are told ─────────────────────────────────────────────────
+
+    /** The current mode. */
+    public AutoUpdateMode mode() {
+        return mode.get();
+    }
+
+    /**
+     * The opt-in reminder, or {@code null} once a mode has been chosen (including {@code off}).
+     * Appended to {@code /hd version} and {@code /hd update}, and the update join notice.
+     */
+    public String reminder() {
+        if (mode.get() != AutoUpdateMode.UNSET) {
+            return null;
+        }
+        String label = commandLabel.get();
+        return "Turn on automatic updates with /" + label + " autoupdate empty, or run /" + label
+                + " autoupdate off to stop this reminder.";
+    }
+
+    /**
+     * The line for an admin joining now, or {@code null}: a standing notice (a failed swap)
+     * whenever there is one, otherwise the opt-in reminder at most once every
+     * {@link #REMINDER_INTERVAL_MS}. Non-blocking apart from a small file read; never throws.
+     *
+     * @param updateNoticeShown whether the join already carries an update notice, which then takes
+     *     the reminder along regardless of the weekly pace
+     */
+    public String joinNotice(boolean updateNoticeShown) {
+        try {
+            String standing = standingNotice;
+            if (!standing.isEmpty()) {
+                return standing;
+            }
+            String line = reminder();
+            if (line == null) {
+                return null;
+            }
+            if (updateNoticeShown) {
+                return line;
+            }
+            long now = clock.getAsLong();
+            if (now - state.lastReminderMs() < REMINDER_INTERVAL_MS) {
+                return null;
+            }
+            state.setLastReminderMs(now);
+            return line;
+        } catch (RuntimeException broken) {
+            logger.debug(() -> "could not build the auto-update join notice: " + broken);
+            return null;
+        }
+    }
+
+    /** The standing notice (a failed swap), or {@code null} when there is none. */
+    public String standingNotice() {
+        String standing = standingNotice;
+        return standing.isEmpty() ? null : standing;
+    }
+
+    /** What {@code /hd autoupdate} prints about the current state, one line each. */
+    public List<String> status() {
+        List<String> lines = new ArrayList<String>();
+        AutoUpdateMode current = mode.get();
+        lines.add("Automatic updates: " + describe(current));
+        FleetControls fleet = fleet();
+        if (fleet.paused()) {
+            lines.add("Heimdall has paused automatic updates on every server for now.");
+        }
+        String installed = service.installedForRestart();
+        Pending held;
+        synchronized (pendingLock) {
+            held = pending;
+        }
+        if (held != null) {
+            lines.add("Heimdall " + held.version + " is installed and waiting to be swapped in live"
+                    + (current == AutoUpdateMode.EMPTY ? " when nobody is online." : "."));
+        } else if (!installed.isEmpty()) {
+            lines.add("Heimdall " + installed + " is installed and loads on the next restart.");
+        }
+        PluginRelease release = service.latestRelease();
+        if (current.installs() && release != null && service.isUpdateAvailable()
+                && !Versions.normalize(release.version()).equals(installed)) {
+            String refused = refusal(release);
+            lines.add(refused == null
+                    ? "Heimdall " + Versions.normalize(release.version())
+                            + " will be installed at the next check."
+                    : "Heimdall " + Versions.normalize(release.version())
+                            + " is not being installed automatically: " + refused + ".");
+        }
+        if (!standingNotice.isEmpty()) {
+            lines.add(standingNotice);
+        }
+        if (!state.failedVersions().isEmpty()) {
+            lines.add("Never installed automatically here after failing: "
+                    + String.join(", ", state.failedVersions()) + ".");
+        }
+        return Collections.unmodifiableList(lines);
+    }
+
+    /** A sentence for {@code mode}. */
+    public static String describe(AutoUpdateMode mode) {
+        switch (mode) {
+            case OFF:
+                return "off.";
+            case RESTART:
+                return "restart: new releases are installed for the next restart.";
+            case EMPTY:
+                return "empty: new releases are installed for the next restart and swapped in live "
+                        + "when nobody is online.";
+            case LIVE:
+                return "live: new releases are installed and swapped in live straight away; logins "
+                        + "pause for a few seconds.";
+            case UNSET:
+            default:
+                return "not chosen yet, so nothing is installed automatically.";
+        }
+    }
+
+    // ── Internals ────────────────────────────────────────────────────────────
+
+    private FleetControls fleet() {
+        try {
+            FleetControls current = controls.get();
+            return current == null ? FleetControls.NONE : current;
+        } catch (RuntimeException broken) {
+            return FleetControls.NONE;
+        }
+    }
+
+    /** GitHub's {@code published_at}, or {@code null} when absent or unreadable. */
+    static Long publishedAtMs(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(Instant.parse(raw.trim()).toEpochMilli());
+        } catch (DateTimeParseException unreadable) {
+            return null;
+        }
+    }
+
+    private static <T> Supplier<T> constant(final T value) {
+        return new Supplier<T>() {
+            @Override
+            public T get() {
+                return value;
+            }
+        };
+    }
+
+    /** An installed release whose live swap is being held. */
+    private static final class Pending {
+
+        final String version;
+        final Path target;
+        final HotSwap.Staged staged;
+        int refusals;
+
+        Pending(String version, Path target, HotSwap.Staged staged) {
+            this.version = version;
+            this.target = target;
+            this.staged = staged;
+        }
+    }
+
+    public static final class Builder {
+
+        private HeimdallLogger logger;
+        private UpdateService service;
+        private AutoUpdateState state;
+        private Supplier<AutoUpdateMode> mode;
+        private Supplier<FleetControls> controls;
+        private BooleanSupplier nobodyOnline;
+        private LongSupplier clock;
+        private Executor io;
+        private Admins admins;
+        private Supplier<String> commandLabel;
+
+        private Builder() {
+        }
+
+        public Builder logger(HeimdallLogger value) {
+            this.logger = value;
+            return this;
+        }
+
+        public Builder service(UpdateService value) {
+            this.service = value;
+            return this;
+        }
+
+        public Builder state(AutoUpdateState value) {
+            this.state = value;
+            return this;
+        }
+
+        public Builder mode(Supplier<AutoUpdateMode> value) {
+            this.mode = value;
+            return this;
+        }
+
+        public Builder controls(Supplier<FleetControls> value) {
+            this.controls = value;
+            return this;
+        }
+
+        public Builder nobodyOnline(BooleanSupplier value) {
+            this.nobodyOnline = value;
+            return this;
+        }
+
+        public Builder clock(LongSupplier value) {
+            this.clock = value;
+            return this;
+        }
+
+        public Builder io(Executor value) {
+            this.io = value;
+            return this;
+        }
+
+        public Builder admins(Admins value) {
+            this.admins = value;
+            return this;
+        }
+
+        public Builder commandLabel(Supplier<String> value) {
+            this.commandLabel = value;
+            return this;
+        }
+
+        public AutoUpdater build() {
+            return new AutoUpdater(this);
+        }
+    }
+}

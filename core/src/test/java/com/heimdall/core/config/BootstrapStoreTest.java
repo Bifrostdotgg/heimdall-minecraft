@@ -161,6 +161,50 @@ class BootstrapStoreTest {
     }
 
     @Test
+    @DisplayName("going back to the official release repository is saved, not resurrected from the file")
+    void releaseRepoBackToOfficialSticks(@TempDir Path dir) throws IOException {
+        BootstrapStore store = storeIn(dir);
+        BootstrapConfig fork = BootstrapConfig.builder().serverId("survival")
+                .updatesReleaseRepo("Someone/heimdall-fork").build();
+        store.save(fork);
+
+        // Before the key was in KNOWN_KEYS, the unknown-key pass copied the old fork value back.
+        store.save(fork.toBuilder().updatesReleaseRepo("").build());
+
+        assertTrue(storeIn(dir).load().usesOfficialReleaseRepo(), read(dir));
+        assertFalse(read(dir).contains("Someone/heimdall-fork"), read(dir));
+    }
+
+    @Test
+    @DisplayName("the auto-update mode and the feed opt-out round-trip, with their defaults written")
+    void autoUpdateAndAnnouncementsRoundTrip(@TempDir Path dir) throws IOException {
+        BootstrapStore store = storeIn(dir);
+        BootstrapConfig defaults = BootstrapConfig.builder().serverId("survival").build();
+        assertEquals("", defaults.updatesAuto());
+        assertTrue(defaults.announcementsEnabled());
+        store.save(defaults);
+        assertTrue(read(dir).contains("updatesAuto"), read(dir));
+        assertTrue(read(dir).contains("announcementsEnabled: true"), read(dir));
+        assertEquals(defaults, storeIn(dir).load());
+
+        BootstrapConfig chosen = defaults.toBuilder().updatesAuto("off")
+                .announcementsEnabled(false).build();
+        store.save(chosen);
+        BootstrapConfig loaded = storeIn(dir).load();
+        assertEquals("off", loaded.updatesAuto(), "off must not be read back as a YAML boolean");
+        assertFalse(loaded.announcementsEnabled());
+        assertEquals(chosen, loaded);
+    }
+
+    @Test
+    @DisplayName("a hand-typed bare off is the off mode, not unset")
+    void bareOffIsTheOffMode(@TempDir Path dir) throws IOException {
+        write(dir, "serverId: survival\nupdatesAuto: off\n");
+
+        assertEquals("off", storeIn(dir).load().updatesAuto());
+    }
+
+    @Test
     @DisplayName("a blank release repository means the official one")
     void blankReleaseRepoIsOfficial(@TempDir Path dir) throws IOException {
         write(dir, "serverId: survival\nupdatesReleaseRepo: \"  \"\n");

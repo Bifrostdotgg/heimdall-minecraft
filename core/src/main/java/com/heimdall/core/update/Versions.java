@@ -71,6 +71,26 @@ public final class Versions {
     }
 
     /**
+     * Whether {@code version} carries a SemVer pre-release part ({@code 3.1.0-rc.2}).
+     *
+     * <p>What the automatic updater refuses (departure D94). Decided from the version string itself
+     * rather than from the bot's {@code prerelease} flag, so it holds while the bot still serves
+     * release candidates (its {@code MINECRAFT_PLUGIN_STABLE_ONLY} unset) and against a bot that
+     * sends no flag at all. Build metadata ({@code +sha}) is not a pre-release. A string this class
+     * cannot read as a version is treated as one, since nothing about it says it is stable.
+     */
+    public static boolean isPreRelease(String version) {
+        if (version == null || version.trim().isEmpty()) {
+            return true;
+        }
+        String plain = stripBuild(normalize(version));
+        if (!hasDigit(core(plain))) {
+            return true;
+        }
+        return plain.indexOf('-') >= 0;
+    }
+
+    /**
      * Strips a leading {@code v} or {@code V} and surrounding whitespace.
      *
      * <p>Public because it is also what an operator-facing message should print: the banner says

@@ -2,8 +2,14 @@ package com.heimdall.core.admin;
 
 import com.heimdall.core.command.CommandSource;
 import com.heimdall.core.text.Msg;
+import com.heimdall.core.update.AutoUpdateMode;
+import com.heimdall.core.update.AutoUpdater;
 import com.heimdall.core.update.InstallOutcome;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * {@code /hd version} and {@code /hd update}: the self-updater's two verbs, as in v2 except that
@@ -73,6 +79,7 @@ final class UpdateSubcommands {
                         source.sendMessage(Msg.legacy("§aNothing newer is published, or the bot "
                                 + "could not be asked. §7/hd status§a says which."));
                     }
+                    remind(source, updates);
                 }
             });
         }
@@ -157,8 +164,110 @@ final class UpdateSubcommands {
                     // check that could not reach the bot are not successes to an operator.
                     source.sendMessage(Msg.legacy((outcome.installed() ? "§a" : "§e")
                             + outcome.message()));
+                    remind(source, updates);
                 }
             });
+        }
+    }
+
+    /** The opt-in reminder, for a server whose admins have not chosen a mode (departure D94). */
+    static void remind(CommandSource source, UpdateAdmin updates) {
+        String reminder = updates.autoUpdateReminder();
+        if (reminder != null) {
+            source.sendMessage(Msg.legacy("§7" + reminder));
+        }
+    }
+
+    /**
+     * {@code /hd autoupdate [off|restart|empty|live]}: shows or sets the automatic updater's mode
+     * (departure D94). Stored in {@code bootstrap.yml}, so it survives restarts and swaps.
+     */
+    static final class AutoUpdate implements AdminSubcommand {
+
+        private static final List<String> MODES = Arrays.asList("off", "restart", "empty", "live");
+
+        @Override
+        public String name() {
+            return "autoupdate";
+        }
+
+        @Override
+        public String usage() {
+            return "[off|restart|empty|live]";
+        }
+
+        @Override
+        public String description() {
+            return "show or choose automatic updates";
+        }
+
+        @Override
+        public void run(final CommandSource source, List<String> args, final AdminContext context) {
+            final UpdateAdmin updates = context.updates();
+            if (!updates.isSupported()) {
+                source.sendMessage(Msg.legacy("§eThis build has no self-updater."));
+                return;
+            }
+            final String label = context.label();
+            if (args.isEmpty()) {
+                context.async(new Runnable() {
+                    @Override
+                    public void run() {
+                        for (String line : updates.autoUpdateStatus()) {
+                            source.sendMessage(Msg.legacy("§7" + line));
+                        }
+                        source.sendMessage(Msg.legacy("§7Choose with §f/" + label + " autoupdate "
+                                + String.join("|", MODES) + "§7."));
+                    }
+                });
+                return;
+            }
+            final AutoUpdateMode chosen = AutoUpdateMode.parse(args.get(0), null);
+            if (chosen == null || chosen == AutoUpdateMode.UNSET) {
+                source.sendMessage(Msg.legacy("§cUnknown mode '" + args.get(0) + "'. Use one of: "
+                        + String.join(", ", MODES) + "."));
+                return;
+            }
+            context.async(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        updates.setAutoUpdateMode(chosen);
+                    } catch (IOException | RuntimeException notSaved) {
+                        source.sendMessage(Msg.legacy("§cCould not save the mode to "
+                                + context.runtime().bootstrapStore().file() + ": "
+                                + notSaved.getMessage()));
+                        return;
+                    }
+                    source.sendMessage(Msg.legacy("§aAutomatic updates: §f"
+                            + AutoUpdater.describe(chosen)));
+                    if (chosen.installs()) {
+                        source.sendMessage(Msg.legacy("§7Only stable releases with a checksum are "
+                                + "installed, a day after they are published. Checking now."));
+                        updates.runAutoUpdateNow();
+                        for (String line : updates.autoUpdateStatus()) {
+                            if (!line.startsWith("Automatic updates:")) {
+                                source.sendMessage(Msg.legacy("§7" + line));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        @Override
+        public List<String> complete(CommandSource source, List<String> args, AdminContext context) {
+            if (args.size() != 1) {
+                return new ArrayList<String>();
+            }
+            String prefix = args.get(0).toLowerCase(Locale.ROOT);
+            List<String> out = new ArrayList<String>();
+            for (String mode : MODES) {
+                if (mode.startsWith(prefix)) {
+                    out.add(mode);
+                }
+            }
+            return out;
         }
     }
 }

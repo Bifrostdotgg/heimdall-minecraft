@@ -7,6 +7,8 @@ import com.heimdall.core.update.UpdateDownloader;
 import com.heimdall.core.update.UpdateInstaller;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * Installs an update the way the Bukkit family already knows how: {@code plugins/update/}.
@@ -81,5 +83,23 @@ final class BukkitUpdateInstaller implements UpdateInstaller {
         return InstallOutcome.installed(target.toPath(),
                 "Downloaded " + release.version() + " to plugins/" + UPDATE_FOLDER + "/"
                         + runningJar.getName() + " — restart the server to apply it.");
+    }
+
+    /**
+     * Takes the staged release out of {@code plugins/update/}, so the next start keeps the jar that
+     * is running now (departure D94). Only a file in the update folder is ever deleted.
+     */
+    @Override
+    public boolean revert(Path target) throws IOException {
+        if (target == null || !isUsable()) {
+            return false;
+        }
+        Path updateFolder = new File(pluginsDirectory, UPDATE_FOLDER).toPath().toAbsolutePath().normalize();
+        Path staged = target.toAbsolutePath().normalize();
+        if (!updateFolder.equals(staged.getParent())) {
+            return false;
+        }
+        Files.deleteIfExists(staged);
+        return true;
     }
 }

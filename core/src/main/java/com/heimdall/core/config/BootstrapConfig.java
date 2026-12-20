@@ -85,6 +85,20 @@ public final class BootstrapConfig {
     private final long updatesCheckIntervalHours;
     private final String updatesReleaseRepo;
 
+    /**
+     * The automatic updater's mode as stored: {@code ""} (never chosen), {@code off},
+     * {@code restart}, {@code empty} or {@code live} (departure D94). Set by {@code /hd autoupdate},
+     * which is why it lives here: like the other update knobs, the dashboard cannot deliver it.
+     * Parsed by {@code AutoUpdateMode.parse}; an unrecognised value installs nothing.
+     */
+    private final String updatesAuto;
+
+    /**
+     * Whether the signed Heimdall announcement feed is read (departure D94). Default true; false is
+     * the operator's opt-out, and has to be local because the feed is not the bot.
+     */
+    private final boolean announcementsEnabled;
+
     /** The repository official releases come from; mirrors {@code DownloadPolicy}'s constant. */
     public static final String OFFICIAL_RELEASE_REPO = "Bifrostdotgg/heimdall-minecraft";
 
@@ -147,6 +161,8 @@ public final class BootstrapConfig {
         this.updatesReleaseRepo = builder.updatesReleaseRepo == null
                 || builder.updatesReleaseRepo.trim().isEmpty()
                 ? OFFICIAL_RELEASE_REPO : builder.updatesReleaseRepo.trim();
+        this.updatesAuto = Strings.trimToEmpty(builder.updatesAuto).toLowerCase(java.util.Locale.ROOT);
+        this.announcementsEnabled = builder.announcementsEnabled;
         this.disabledModules = Strings.trimToEmpty(builder.disabledModules);
         this.guildId = Strings.trimToEmpty(builder.guildId);
         this.instanceFingerprint = Strings.trimToEmpty(builder.instanceFingerprint);
@@ -182,6 +198,8 @@ public final class BootstrapConfig {
                 .updatesNotifyAdmins(updatesNotifyAdmins)
                 .updatesCheckIntervalHours(updatesCheckIntervalHours)
                 .updatesReleaseRepo(updatesReleaseRepo)
+                .updatesAuto(updatesAuto)
+                .announcementsEnabled(announcementsEnabled)
                 .disabledModules(disabledModules)
                 .instanceFingerprint(instanceFingerprint)
                 .learnedRole(learnedRole)
@@ -273,6 +291,16 @@ public final class BootstrapConfig {
     }
 
     /** Whether {@link #updatesReleaseRepo()} is the official repository. */
+    /** See the field. {@code ""} when never chosen. */
+    public String updatesAuto() {
+        return updatesAuto;
+    }
+
+    /** See the field. */
+    public boolean announcementsEnabled() {
+        return announcementsEnabled;
+    }
+
     public boolean usesOfficialReleaseRepo() {
         return OFFICIAL_RELEASE_REPO.equalsIgnoreCase(updatesReleaseRepo);
     }
@@ -361,6 +389,8 @@ public final class BootstrapConfig {
                 && updatesNotifyAdmins == that.updatesNotifyAdmins
                 && updatesCheckIntervalHours == that.updatesCheckIntervalHours
                 && updatesReleaseRepo.equals(that.updatesReleaseRepo)
+                && updatesAuto.equals(that.updatesAuto)
+                && announcementsEnabled == that.announcementsEnabled
                 && role == that.role
                 && learnedRole == that.learnedRole
                 && identityCheck == that.identityCheck
@@ -390,6 +420,8 @@ public final class BootstrapConfig {
         result = 31 * result + (updatesNotifyAdmins ? 1 : 0);
         result = 31 * result + (int) (updatesCheckIntervalHours ^ (updatesCheckIntervalHours >>> 32));
         result = 31 * result + updatesReleaseRepo.hashCode();
+        result = 31 * result + updatesAuto.hashCode();
+        result = 31 * result + (announcementsEnabled ? 1 : 0);
         result = 31 * result + disabledModules.hashCode();
         result = 31 * result + guildId.hashCode();
         return result;
@@ -413,6 +445,8 @@ public final class BootstrapConfig {
                 + ", retryDelayMs=" + retryDelayMs
                 + ", updatesCheckEnabled=" + updatesCheckEnabled
                 + ", updatesReleaseRepo=" + updatesReleaseRepo
+                + ", updatesAuto='" + updatesAuto
+                + "', announcementsEnabled=" + announcementsEnabled
                 + "}";
     }
 
@@ -441,6 +475,8 @@ public final class BootstrapConfig {
         private boolean updatesNotifyAdmins = true;
         private long updatesCheckIntervalHours = DEFAULT_UPDATE_INTERVAL_HOURS;
         private String updatesReleaseRepo = OFFICIAL_RELEASE_REPO;
+        private String updatesAuto = "";
+        private boolean announcementsEnabled = true;
         private String disabledModules = "";
         private String guildId = "";
         private String instanceFingerprint = "";
@@ -513,6 +549,18 @@ public final class BootstrapConfig {
 
         public Builder updatesCheckIntervalHours(long value) {
             this.updatesCheckIntervalHours = value;
+            return this;
+        }
+
+        /** See {@link BootstrapConfig#updatesAuto()}. */
+        public Builder updatesAuto(String value) {
+            this.updatesAuto = value;
+            return this;
+        }
+
+        /** See {@link BootstrapConfig#announcementsEnabled()}. */
+        public Builder announcementsEnabled(boolean value) {
+            this.announcementsEnabled = value;
             return this;
         }
 

@@ -3,6 +3,7 @@ package com.heimdall.platform.bungee;
 import com.heimdall.core.http.model.PluginRelease;
 import com.heimdall.core.log.HeimdallLogger;
 import com.heimdall.core.update.DownloadRefusedException;
+import com.heimdall.core.update.InPlaceJar;
 import com.heimdall.core.update.InstallOutcome;
 import com.heimdall.core.update.UpdateDownloader;
 import com.heimdall.core.update.UpdateInstaller;
@@ -53,6 +54,15 @@ final class BungeeUpdateInstaller implements UpdateInstaller {
         File ownJar = resolveOwnJar();
         if (ownJar != null) {
             try {
+                // The way back for the automatic updater (departure D94): a release whose live swap
+                // fails must not be what the next restart loads. Best effort; a missing backup only
+                // means a failed swap is reported as "check plugins/ before restarting".
+                try {
+                    InPlaceJar.backup(ownJar.toPath(), dataDirectory);
+                } catch (IOException noBackup) {
+                    logger.warn("could not keep a copy of the running jar before replacing it: "
+                            + noBackup.getMessage());
+                }
                 long bytes = downloader.download(release.downloadUrl(), ownJar, release.sha256());
                 logger.info("replaced " + ownJar + " with " + bytes
                         + " bytes; the proxy will load it on its next start");
@@ -79,6 +89,13 @@ final class BungeeUpdateInstaller implements UpdateInstaller {
                 "Downloaded " + release.version() + " to " + fallback.getAbsolutePath()
                         + " — the running jar could not be replaced automatically, so move it into "
                         + "plugins/ (replacing the old one) and restart.");
+    }
+
+    /** Puts back the jar {@link #install} replaced, or deletes its data-folder fallback. */
+    @Override
+    public boolean revert(Path target) throws IOException {
+        File ownJar = resolveOwnJar();
+        return InPlaceJar.restore(target, ownJar == null ? null : ownJar.toPath(), dataDirectory);
     }
 
     /**
