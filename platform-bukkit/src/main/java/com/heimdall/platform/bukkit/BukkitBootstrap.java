@@ -7,11 +7,13 @@ import com.heimdall.core.concurrent.HeimdallExecutors;
 import com.heimdall.core.config.BootstrapConfig;
 import com.heimdall.core.config.BootstrapStore;
 import com.heimdall.core.config.ServerRole;
+import com.heimdall.core.feed.Audience;
 import com.heimdall.core.log.HeimdallLogger;
 import com.heimdall.core.log.JulLogger;
 import com.heimdall.core.migrate.MigrationResult;
 import com.heimdall.core.platform.InstanceRoleDetector;
 import com.heimdall.core.util.Registration;
+import com.heimdall.core.wiring.FeedWiring;
 import com.heimdall.core.wiring.HeimdallRuntime;
 import com.heimdall.core.wiring.MigrationBoot;
 import com.heimdall.core.wiring.UpdateWiring;
@@ -195,11 +197,18 @@ final class BukkitBootstrap {
         punishmentSpi = HeimdallModules.registerAll(runtime, admin, shell);
 
         BukkitUpdateInstaller installer = new BukkitUpdateInstaller(logger, ownJar, dataFolder);
+        FeedWiring.Installed feed = FeedWiring.install(
+                logger, BuildConstants.VERSION, runtime, Audience.BUKKIT);
         UpdateWiring.Installed update = UpdateWiring.install(
                 logger, BuildConstants.VERSION, runtime, installer.isUsable() ? installer : null,
-                new ShellHotSwap(shell));
-        updates = update.periodicChecks();
-        admin.updates(update.admin());
+                new ShellHotSwap(shell), feed.controls());
+        final Registration updateChecks = update.periodicChecks();
+        final Registration feedPoll = feed.handle();
+        updates = Registration.once(() -> {
+            feedPoll.close();
+            updateChecks.close();
+        });
+        admin.updates(update.admin()).news(feed.service());
 
         registerListeners();
         registerCommands(admin.build());

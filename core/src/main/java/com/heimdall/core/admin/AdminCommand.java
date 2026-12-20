@@ -126,6 +126,7 @@ public final class AdminCommand {
                 new UpdateSubcommands.Version(),
                 new UpdateSubcommands.Update(),
                 new UpdateSubcommands.AutoUpdate(),
+                new NewsSubcommand(),
                 new UpdateSubcommands.Swap(),
                 new RuntimeSubcommands.Debug());
     }
