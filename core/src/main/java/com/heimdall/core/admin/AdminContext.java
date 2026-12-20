@@ -36,6 +36,7 @@ public final class AdminContext {
     private final OffenseAdmin offenses;
     private final PunishmentAdmin punishments;
     private final UpdateAdmin updates;
+    private final com.heimdall.core.feed.FeedService news;
     private final String core;
     private final String shellVersion;
 
@@ -52,6 +53,7 @@ public final class AdminContext {
         this.offenses = builder.offenses == null ? OffenseAdmin.NONE : builder.offenses;
         this.punishments = builder.punishments == null ? PunishmentAdmin.NONE : builder.punishments;
         this.updates = builder.updates == null ? UpdateAdmin.NONE : builder.updates;
+        this.news = builder.news;
         this.core = builder.core == null ? "" : builder.core;
         this.shellVersion = builder.shellVersion == null ? "" : builder.shellVersion;
     }
@@ -117,6 +119,11 @@ public final class AdminContext {
         return updates;
     }
 
+    /** The announcement feed, or {@code null} on a build that has none (departure D94). */
+    public com.heimdall.core.feed.FeedService news() {
+        return news;
+    }
+
     /**
      * Runs blocking work off the server thread.
      *
@@ -147,6 +154,7 @@ public final class AdminContext {
         private OffenseAdmin offenses;
         private PunishmentAdmin punishments;
         private UpdateAdmin updates;
+        private com.heimdall.core.feed.FeedService news;
         private String core;
         private String shellVersion;
 
@@ -206,6 +214,12 @@ public final class AdminContext {
         /** The self-updater. Left unset, {@link UpdateAdmin#NONE}. */
         public Builder updates(UpdateAdmin value) {
             this.updates = value;
+            return this;
+        }
+
+        /** The announcement feed behind {@code /hd news}. Left unset, the command says so. */
+        public Builder news(com.heimdall.core.feed.FeedService value) {
+            this.news = value;
             return this;
         }
 
