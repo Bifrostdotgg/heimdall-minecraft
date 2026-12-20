@@ -406,6 +406,43 @@ into the plugin folder and the console tells you to move it).
 Downloads are only accepted from this repository's releases. A fork can point the updater at its
 own with `updatesReleaseRepo: owner/name` in `bootstrap.yml`.
 
+### Automatic updates
+
+Automatic updates are off until an admin turns them on with `/hd autoupdate <mode>`:
+
+| Mode | What happens to a new release |
+|---|---|
+| `off` | Nothing. Admins are told, as before. |
+| `restart` | Downloaded and installed for the next restart. Nothing changes while the server runs. |
+| `empty` | Installed for the next restart, and swapped in live the first time nobody is online. |
+| `live` | Installed and swapped in live straight away. Players stay connected; logins wait a few seconds. Meant for proxies, which are rarely empty. |
+
+`/hd autoupdate` on its own shows the mode and what it is waiting for. The mode is saved as
+`updatesAuto` in `bootstrap.yml`. Until a mode is chosen, `/hd version` and `/hd update` mention the
+command, and admins are reminded on join about once a week.
+
+The automatic path is stricter than `/hd update`: it never installs a pre-release, only takes a
+release that publishes a checksum, and waits 24 hours after a release is published (Bifrost can
+lift the wait for a security fix). A live swap that fails is not retried: the server goes on running
+the old version, the install for the next restart is undone (the proxies keep the previous jar as
+`backup/previous.jar` in the plugin folder), admins are told, and that version is skipped from then on.
+Each server in a network updates on its own schedule; mixed versions work.
+
+### Announcements from Bifrost
+
+The plugin reads a small signed feed from `https://api.bifrost.gg/plugin/feed` at startup and
+every six hours. It carries plain-text notices for admins (a bug in a version and the fix, an
+incident on the bot) and switches that can pause automatic updates fleet-wide, keep a bad release
+from being installed automatically, or let a security fix skip the 24 hour wait. It cannot run
+anything, change configuration or download anything, and a feed whose signature does not verify
+against a key built into the plugin is ignored. The request carries nothing that identifies the
+server.
+
+Admins (`heimdall.admin`) see each new notice once, in game or when they next join, and the console
+gets one line. An important notice repeats on join until `/hd news dismiss <id>`. `/hd news` lists
+what is live for this server. Players never see any of it. `announcementsEnabled: false` in
+`bootstrap.yml` turns the feed off entirely, including the update switches.
+
 If a core ever fails to start, the server refuses logins ("This server cannot check logins right
 now") rather than letting everyone in, and tells online admins. Restart, or stage a working core and
 run `/hd swap`.
@@ -429,6 +466,8 @@ retryDelayMs: 1000                # pause between attempts
 updatesCheckEnabled: true
 updatesNotifyAdmins: true
 updatesCheckIntervalHours: 12     # minimum 1
+updatesAuto: ""                   # off | restart | empty | live, set by /hd autoupdate
+announcementsEnabled: true        # the signed announcement feed, see Updates
 disabledModules: ""               # set by /hd enable and /hd disable
 instanceFingerprint: "..."        # written by the plugin
 guildIdCache: "..."               # written by the plugin
