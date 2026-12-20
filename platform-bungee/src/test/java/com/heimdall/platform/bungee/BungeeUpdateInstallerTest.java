@@ -12,6 +12,7 @@ import com.heimdall.core.log.RecordingLogger;
 import com.heimdall.core.testing.JarServer;
 import com.heimdall.core.update.DownloadPolicy;
 import com.heimdall.core.update.DownloadRefusedException;
+import com.heimdall.core.update.InPlaceJar;
 import com.heimdall.core.update.InstallOutcome;
 import com.heimdall.core.update.UpdateDownloader;
 import java.io.File;
@@ -146,5 +147,22 @@ class BungeeUpdateInstallerTest {
 
         assertTrue(installer.revert(ownJar));
         assertArrayEquals(OLD, Files.readAllBytes(ownJar), "the undo restores what is running");
+    }
+
+    @Test
+    @DisplayName("a jar in plugins/ that is not the running version gets no backup")
+    void otherVersionOnDiskIsNotBackedUp() throws Exception {
+        try (java.util.zip.ZipOutputStream zip =
+                new java.util.zip.ZipOutputStream(Files.newOutputStream(ownJar))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("plugin.yml"));
+            zip.write("name: Heimdall\nversion: 0.0.1-not-running\n".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        UpdateDownloader downloader = new UpdateDownloader(logger, JarServer.loopbackPolicy());
+        installer.install(release(server.url("/heimdall.jar"), JarServer.sha256(JAR)), downloader);
+
+        assertFalse(Files.exists(dataDirectory.resolve(InPlaceJar.PREVIOUS)));
+        assertFalse(installer.revert(ownJar));
+        assertTrue(logger.logged(LogLevel.WARN, "not the running"), logger.records().toString());
     }
 }

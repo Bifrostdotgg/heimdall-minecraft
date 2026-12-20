@@ -619,6 +619,40 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("a retried undo that meets another running install tries again later")
+        void lostSwapRevertRearmed() {
+            mode.set(AutoUpdateMode.LIVE);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            clock += AutoUpdater.SWAP_LOST_MS + 1;
+            installer.fail = true;
+            installer.during = auto::idleTick;
+            assertFalse(service.updateNow().installed(), "lost swap, undo held up");
+            installer.during = auto::idleTick;
+            assertFalse(service.updateNow().installed(), "retry held up again");
+            installer.fail = false;
+            assertEquals(0, installer.reverts.get());
+
+            auto.idleTick();
+            assertEquals(1, installer.reverts.get());
+        }
+
+        @Test
+        @DisplayName("a plain restart install is not swapped in later by a mode change")
+        void restartInstallNotParked() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            mode.set(AutoUpdateMode.LIVE);
+            assertFalse(auto.idleTick());
+            assertTrue(hotSwap.swaps.isEmpty());
+        }
+
+        @Test
         @DisplayName("a manual reinstall over an automatic one is not withdrawn later")
         void manualReinstallOverAutomatic() {
             UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
