@@ -42,6 +42,13 @@ final class BungeeUpdateInstaller implements UpdateInstaller {
     private final Plugin plugin;
     private final Path dataDirectory;
 
+    /**
+     * Set once this core has replaced its own jar. From then on the jar on disk is no longer the
+     * running one, so it must not become the backup: a later install (or a failed one) keeps the
+     * backup of what is actually running, and an undo restores that.
+     */
+    private volatile boolean replaced;
+
     BungeeUpdateInstaller(HeimdallLogger logger, Plugin plugin, Path dataDirectory) {
         this.logger = logger;
         this.plugin = plugin;
@@ -57,13 +64,16 @@ final class BungeeUpdateInstaller implements UpdateInstaller {
                 // The way back for the automatic updater (departure D94): a release whose live swap
                 // fails must not be what the next restart loads. Best effort; a missing backup only
                 // means a failed swap is reported as "check plugins/ before restarting".
-                try {
-                    InPlaceJar.backup(ownJar.toPath(), dataDirectory);
-                } catch (IOException noBackup) {
-                    logger.warn("could not keep a copy of the running jar before replacing it: "
-                            + noBackup.getMessage());
+                if (!replaced) {
+                    try {
+                        InPlaceJar.backup(ownJar.toPath(), dataDirectory);
+                    } catch (IOException noBackup) {
+                        logger.warn("could not keep a copy of the running jar before replacing it: "
+                                + noBackup.getMessage());
+                    }
                 }
                 long bytes = downloader.download(release.downloadUrl(), ownJar, release.sha256());
+                replaced = true;
                 logger.info("replaced " + ownJar + " with " + bytes
                         + " bytes; the proxy will load it on its next start");
                 return InstallOutcome.installed(ownJar.toPath(),

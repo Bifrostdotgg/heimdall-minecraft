@@ -516,6 +516,60 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("a held swap waits while an admin's install is writing the jar")
+        void heldSwapWaitsForInstall() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            empty.set(true);
+            final boolean[] swapped = new boolean[1];
+            installer.during = () -> swapped[0] = auto.idleTick();
+            installer.fail = true;
+            assertFalse(service.updateNow().installed());
+            installer.fail = false;
+            assertFalse(swapped[0]);
+            assertTrue(hotSwap.swaps.isEmpty());
+
+            assertTrue(auto.idleTick(), "the admin's install failed, so the held swap still applies");
+        }
+
+        @Test
+        @DisplayName("a held swap set aside by a mode change comes back when the mode does")
+        void parkedSwapResumes() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            mode.set(AutoUpdateMode.RESTART);
+            assertFalse(auto.idleTick());
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(true);
+            assertTrue(auto.idleTick());
+            assertEquals(1, hotSwap.swaps.size());
+        }
+
+        @Test
+        @DisplayName("an automatic install that collides with an admin's says nothing")
+        void collisionIsSilent() {
+            List<Runnable> queued = new ArrayList<Runnable>();
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service, queued::add);
+            auto.afterCheck();
+            assertEquals(1, queued.size());
+
+            installer.during = () -> queued.remove(0).run();
+            assertTrue(service.updateNow().installed());
+
+            assertEquals(1, installer.calls.get());
+            assertFalse(told.stream().anyMatch(line -> line.contains("failed")), told.toString());
+        }
+
+        @Test
         @DisplayName("a manual reinstall over an automatic one is not withdrawn later")
         void manualReinstallOverAutomatic() {
             UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));

@@ -82,6 +82,10 @@ public final class UpdateService {
     private long installs;
     private int installsRunning;
 
+    /** What {@link #install} answers while another install runs. */
+    public static final String BUSY_MESSAGE =
+            "Another update is being installed right now. Try again in a minute.";
+
     /** What {@link #revertInstallIf} did. */
     public enum Revert {
         /** Undone: the next restart loads the version that was running before. */
@@ -310,8 +314,7 @@ public final class UpdateService {
             if (installsRunning > 0) {
                 // Two installs would race for the same jar and its backup (a /hd update while the
                 // automatic one downloads, say), and the loser would fall back to a manual step.
-                return InstallOutcome.failed(
-                        "Another update is being installed right now. Try again in a minute.");
+                return InstallOutcome.failed(BUSY_MESSAGE);
             }
             installsRunning++;
         }
