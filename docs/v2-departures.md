@@ -1275,9 +1275,11 @@ single-component forms that arrived in the 1.20 line, and both are used anyway.
 Deprecated-but-present beats absent-on-half-the-fleet — the same trade `Log4jConsoleTap`'s
 four-argument `super` makes (D45).
 
-The boot-smoke matrix holds both ends to account: `bungee-2000` is the last era of BungeeCord
-compiled at release 8 and runs on a **Java 8** JRE, and `bungee-2085` is current BungeeCord, which is
-classfile 61 and moved its own floor to Java 17 after the API version pinned here.
+The boot-smoke matrix runs `bungee-latest`, the newest BungeeCord release, which is classfile 61
+and moved its own floor to Java 17 after the API version pinned here. It used to also run
+`bungee-2000`, the last BungeeCord compiled at release 8, on a **Java 8** JRE. That build stopped being
+downloadable when md-5 archived the ci.md-5.net Jenkins in 2025 (GitHub keeps only recent builds), so
+the Java 8 proxy end is no longer booted by CI (smoke/README.md).
 
 ### D75 — the proxy's login gate defers, because BungeeCord's intents have no timeout
 

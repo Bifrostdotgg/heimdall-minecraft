@@ -139,36 +139,21 @@ ROWS=(
     # deployed. Both rows run in parallel on CI, so the pair costs nothing there.
     "velocity-3.4.0|itzg/mc-proxy:2026.7.1-java17|VELOCITY|3.4.0|velocity|1G"
     "velocity-3.5.1|itzg/mc-proxy:2026.7.1-java21|VELOCITY|3.5.1|velocity|1G"
-    # The other proxy. A fourth entry point, a fourth plugin loader, and — unlike Velocity — a
-    # platform whose own console is java.util.logging rather than log4j, so these rows are the only
+    # The other proxy. A fourth entry point, a fourth plugin loader, and, unlike Velocity, a
+    # platform whose own console is java.util.logging rather than log4j, so this row is the only
     # place JulConsoleTap is exercised on a real server.
     #
-    # The VERSION field is a Jenkins BUILD NUMBER rather than a version string: BungeeCord publishes
-    # no releases, only ci.md-5.net builds, and itzg/mc-proxy turns BUNGEE_JOB_ID into the artifact
-    # URL. Old builds are retained indefinitely (1800 still resolves), so pinning one is as
-    # deterministic as pinning a version and strictly more so than the image's own `lastStableBuild`
-    # default, which is a moving target.
+    # The VERSION field is `latest` or a BungeeCord build number, never a version string:
+    # BungeeCord publishes no versions, only numbered builds, now as GitHub releases. See
+    # bungee_jar_url in lib.sh for why the row follows the newest build rather than a pin: the
+    # ci.md-5.net Jenkins that kept every old build was archived, and GitHub keeps only the last
+    # few, so a pinned number stops resolving within weeks.
     #
-    # Two rows, and the pair is doing more work here than the Velocity pair does:
-    #
-    #   2000 is the last era of BungeeCord compiled at release 8, and it runs on the java8 image.
-    #        This is the only row in the whole matrix that loads a PROXY entry point on a Java 8 JVM,
-    #        which is exactly the legacy 1.8-era network this platform was added for. It is also what
-    #        would catch a Bungee class accidentally compiled above release 8 — the Bukkit rows
-    #        cannot, because they never load these classes.
-    #   2085 is current, and is compiled at classfile 61: BungeeCord moved its own floor to Java 17
-    #        after the 1.21-R0.4 API this module compiles against. This row is what customers run,
-    #        and it is what proves an API pinned at 1.16-R0.4 still binds against a proxy five years
-    #        newer.
-    #
-    # The Java 8 row is pinned to an OLDER image than everything else here, and deliberately so:
-    # itzg/mc-proxy:2026.7.1-java8 cannot start at all. Its own bundled mc-image-helper is compiled
-    # at classfile 61, so the entrypoint dies with UnsupportedClassVersionError before it has even
-    # resolved which proxy to download — the `-java8` tag is published but no longer functional.
-    # 2025.9.0-java8 is the newest tag verified to boot BungeeCord on a Java 8 JRE. Pinned, like every
-    # other image here, so what it tests cannot change underneath us.
-    "bungee-2000|itzg/mc-proxy:2025.9.0-java8|BUNGEECORD|2000|bungee|1G"
-    "bungee-2085|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|2085|bungee|1G"
+    # One row. There used to be a second, bungee-2000, the last era of BungeeCord compiled at
+    # release 8, run on a Java 8 image: the only row that loaded a PROXY entry point on a Java 8
+    # JVM. No Java 8 BungeeCord build is published anywhere any more, so that row cannot run. The
+    # newest build is classfile 61 (Java 17), so it runs on the java21 image like the Velocity row.
+    "bungee-latest|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|latest|bungee|1G"
 )
 
 # ── Self-test ────────────────────────────────────────────────────────────────────────────────
@@ -406,12 +391,11 @@ selftest() {
             # image does not use, and reports a plugin that would not load.
             fail "row ${name} has unknown platform '${platform}'"
             failures=$((failures + 1))
-        elif [ "${platform}" = "bungee" ] && ! [[ "${version}" =~ ^[0-9]+$ ]]; then
-            # The Bungee rows' VERSION field is a Jenkins build number, not a version string. A
-            # value like "1.21" would be accepted by the image, resolve to no artifact, and fail as
-            # a download error many minutes into the run — or, worse, fall back to lastStableBuild
-            # and quietly stop testing what the row says it tests.
-            fail "row ${name} is a bungee row, so its VERSION must be a Jenkins build number, not '${version}'"
+        elif [ "${platform}" = "bungee" ] && ! bungee_version_ok "${version}"; then
+            # A bungee row's VERSION field is `latest` or a BungeeCord build number, not a version
+            # string. A value like "1.21" would resolve to no release and fail as a download error
+            # many minutes into the run.
+            fail "row ${name} is a bungee row, so its VERSION must be 'latest' or a build number, not '${version}'"
             failures=$((failures + 1))
         fi
     done
@@ -550,9 +534,9 @@ row_body() {
         # the plugin's own data directory on either), hence rw rather than ro.
         #
         # The two proxy families differ in exactly one env var, and it is not a spelling difference:
-        # VELOCITY_VERSION selects a published release, while BUNGEE_JOB_ID selects a CI build number
-        # that the image turns into an artifact URL. Passing the wrong one is silent — the image
-        # falls back to `lastStableBuild` and the row tests whatever shipped this morning.
+        # VELOCITY_VERSION selects a published release, while BUNGEE_JAR_URL names the BungeeCord
+        # jar outright (bungee_jar_url in lib.sh). The image's own BUNGEE_JOB_ID route goes through
+        # the archived ci.md-5.net Jenkins, where numbered builds no longer resolve.
         docker_args=(
             run -d --name "${container}"
             -e "TYPE=${type}"
@@ -560,7 +544,7 @@ row_body() {
             -v "$(host_path "${work}/plugins"):/server/plugins:rw"
         )
         if [ "${platform}" = "bungee" ]; then
-            docker_args+=(-e "BUNGEE_JOB_ID=${version}")
+            docker_args+=(-e "BUNGEE_JAR_URL=$(bungee_jar_url "${version}")")
         else
             docker_args+=(-e "VELOCITY_VERSION=${version}")
         fi

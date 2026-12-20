@@ -250,7 +250,7 @@ READY_PATTERN='Done \([0-9.]+s\)'
 ROWS=(
     "paper-1.21.8|itzg/minecraft-server:2026.7.2-java21|PAPER|1.21.8|bukkit|2G|configured"
     "velocity-3.5.1|itzg/mc-proxy:2026.7.1-java21|VELOCITY|3.5.1|velocity|1G|configured"
-    "bungee-2085|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|2085|bungee|1G|configured"
+    "bungee-latest|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|latest|bungee|1G|configured"
     "paper-setup|itzg/minecraft-server:2026.7.2-java21|PAPER|1.21.8|bukkit|2G|setup"
     "paper-migrate|itzg/minecraft-server:2026.7.2-java21|PAPER|1.21.8|bukkit|2G|migrate"
     "velocity-migrate|itzg/mc-proxy:2026.7.1-java21|VELOCITY|3.5.1|velocity|1G|migrate"
@@ -258,7 +258,7 @@ ROWS=(
     # restart least, and the swap is driven through run_command, so no console is needed anywhere.
     "paper-swap|itzg/minecraft-server:2026.7.2-java21|PAPER|1.21.8|bukkit|2G|swap"
     "velocity-swap|itzg/mc-proxy:2026.7.1-java21|VELOCITY|3.5.1|velocity|1G|swap"
-    "bungee-swap|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|2085|bungee|1G|swap"
+    "bungee-swap|itzg/mc-proxy:2026.7.1-java21|BUNGEECORD|latest|bungee|1G|swap"
 )
 
 CURRENT_CONTAINERS=""
@@ -583,11 +583,10 @@ selftest() {
             # directory, and reports a plugin that would not load.
             fail "row ${name} has unknown platform '${platform}'"
             failures=$((failures + 1))
-        elif [ "${platform}" = "bungee" ] && ! [[ "${version}" =~ ^[0-9]+$ ]]; then
-            # A bungee row's VERSION field is a Jenkins build number, not a version string. Anything
-            # else resolves to no artifact — or, worse, silently falls back to the image's
-            # `lastStableBuild` default and stops testing what the row says it tests.
-            fail "row ${name} is a bungee row, so its VERSION must be a Jenkins build number, not '${version}'"
+        elif [ "${platform}" = "bungee" ] && ! bungee_version_ok "${version}"; then
+            # A bungee row's VERSION field is `latest` or a BungeeCord build number (bungee_jar_url
+            # in lib.sh). Anything else resolves to no release.
+            fail "row ${name} is a bungee row, so its VERSION must be 'latest' or a build number, not '${version}'"
             failures=$((failures + 1))
         elif [ "${platform}" = "bungee" ] && [ "${mode}" = "migrate" ]; then
             # v2 shipped a Bukkit build and a Velocity build and nothing else, so there is no v2
@@ -1112,10 +1111,10 @@ row_body() {
             -v "$(host_path "${work}/plugins"):/server/plugins:rw"
         )
         # One env var apart, and it is not a spelling difference: VELOCITY_VERSION selects a
-        # published release, BUNGEE_JOB_ID selects a CI build number the image turns into an
-        # artifact URL. Passing the wrong one is silent — the image falls back to lastStableBuild.
+        # published release, BUNGEE_JAR_URL names the BungeeCord jar outright (bungee_jar_url in
+        # lib.sh), since the image's BUNGEE_JOB_ID route goes through the archived ci.md-5.net.
         if [ "${platform}" = "bungee" ]; then
-            docker_args+=(-e "BUNGEE_JOB_ID=${version}")
+            docker_args+=(-e "BUNGEE_JAR_URL=$(bungee_jar_url "${version}")")
         else
             docker_args+=(-e "VELOCITY_VERSION=${version}")
         fi

@@ -59,33 +59,26 @@ under Git Bash on Windows.
 | `paper-1.21.8` | `itzg/minecraft-server:2026.7.2-java21` | Paper 1.21.8 | 21 | Current. Catches a jar that only works on old servers. |
 | `velocity-3.4.0` | `itzg/mc-proxy:2026.7.1-java17` | Velocity 3.4.0 | 17 | The compile-target floor: the API version `:platform-velocity` is pinned to, on the Java level it targets. |
 | `velocity-3.5.1` | `itzg/mc-proxy:2026.7.1-java21` | Velocity 3.5.1 | 21 | Current Velocity — what customers actually run. |
-| `bungee-2000` | `itzg/mc-proxy:2025.9.0-java8` | BungeeCord build 2000 | 8 | The last era of BungeeCord compiled at release 8 — the only row anywhere that loads a **proxy** entry point on a Java 8 JVM. |
-| `bungee-2085` | `itzg/mc-proxy:2026.7.1-java21` | BungeeCord build 2085 | 21 | Current BungeeCord, which moved its own floor to Java 17 after the API version we compile against. |
+| `bungee-latest` | `itzg/mc-proxy:2026.7.1-java21` | newest BungeeCord release | 21 | What operators run. BungeeCord's own floor is Java 17 (classfile 61), well past the API version we compile against. |
 
 The proxy rows are where the one-jar design is really tested: they load the Velocity module's Java 17
 classes, or the Bungee module's Java 8 ones, while the Bukkit rows load a third set — all out of the
 same file, with three different descriptors deciding which.
 
-**Why the Bungee rows name a build number rather than a version.** BungeeCord publishes no releases,
-only `ci.md-5.net` builds, and `itzg/mc-proxy` turns `BUNGEE_JOB_ID` into the artifact URL. Old
-builds are retained indefinitely (1800 still resolves today), so a pinned number is as deterministic
-as a pinned version — and strictly better than the image's own `lastStableBuild` default, which is a
-moving target. `run.sh --selftest` refuses a bungee row whose VERSION field is not a bare number,
-because the failure mode of getting it wrong is silent: the image falls back to `lastStableBuild` and
-the row quietly stops testing what it says it tests.
+**Why the Bungee row follows the newest build rather than a pin.** BungeeCord publishes no
+versions, only numbered builds. Those used to live on the `ci.md-5.net` Jenkins, which kept every
+build forever, and the rows pinned 2000 and 2085. That Jenkins was archived in 2025: the host now only
+redirects, every numbered build answers 404, and builds ship instead as GitHub releases on
+`SpigotMC/BungeeCord` (tagged `build/b<n>`), of which only the newest few are kept. A pin would stop
+resolving within weeks, so the row's VERSION field is `latest`. The scripts pass `BUNGEE_JAR_URL`
+built by `bungee_jar_url` in `lib.sh` rather than the image's `BUNGEE_JOB_ID`, which still goes through
+the archived Jenkins. A bare build number is still accepted, for a release GitHub still has, and
+`--selftest` refuses anything else.
 
-**Why the Java 8 Bungee row pins an older image than everything else.** `itzg/mc-proxy:2026.7.1-java8`
-is published and does not work: its own bundled `mc-image-helper` is compiled at classfile 61, so the
-entrypoint dies with `UnsupportedClassVersionError` before it has resolved which proxy to download.
-`2025.9.0-java8` is the newest tag verified to boot BungeeCord on a Java 8 JRE, and it is pinned like
-every other image here.
-
-**Why two BungeeCord rows.** The same reason as the Velocity pair, doing more work. Build 2000 is
-Java 8 bytecode and runs on the `java8` image, which makes it the only row in the matrix that proves
-a proxy entry point loads on a Java 8 JVM — the legacy 1.8-era network this platform exists for, and
-the row that would catch a Bungee class accidentally compiled above release 8 (the Bukkit rows
-cannot: they never load these classes). Build 2085 is classfile 61 and is what customers run, so it
-is what proves an API pinned at `1.16-R0.4` still binds against a proxy five years newer.
+**Why there is no Java 8 Bungee row any more.** There was one, `bungee-2000`: the last era of
+BungeeCord compiled at release 8, on an older `java8` image, and the only row that loaded a **proxy**
+entry point on a Java 8 JVM. No Java 8 BungeeCord build is published anywhere now, so it cannot run.
+The Bungee module is still compiled at release 8; nothing boots it on a Java 8 proxy.
 
 **Why two Velocity rows.** Velocity moved its own floor and the two ends now disagree. 3.4.0 is the
 version `:platform-velocity` compiles against and the last that runs on Java 17; 3.5.1 is compiled
@@ -339,7 +332,7 @@ exercised on a server that is already configured:
 
 | Mode | Rows | Starting state | What it proves |
 |---|---|---|---|
-| `configured` | `paper-1.21.8`, `velocity-3.5.1`, `bungee-2085` | a `bootstrap.yml` exists | the steady state, plus the login probe on the Bukkit row |
+| `configured` | `paper-1.21.8`, `velocity-3.5.1`, `bungee-latest` | a `bootstrap.yml` exists | the steady state, plus the login probe on the Bukkit row |
 | `setup` | `paper-setup` | **nothing** — no `bootstrap.yml` at all | a setup code is claimed over the console and the tunnel comes up, negotiates v3 and enables modules **in the same boot**. That is departure D56, and it was impossible before phase 1e |
 | `migrate` | `paper-migrate`, `velocity-migrate` | a v2 config in the sibling directory v2 really used — `plugins/HeimdallWhitelist/config.yml` on Bukkit, `plugins/heimdall-whitelist/config.json` on Velocity | the migration finds it next door, writes a `bootstrap.yml`, connects on the **legacy** guild key, keeps the original as `*.v2-backup`, and hands the translated settings to the dashboard once |
 
