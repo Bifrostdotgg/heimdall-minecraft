@@ -36,6 +36,8 @@ public final class PunishmentPermissions {
         nodes.put("unfreeze", "heimdall.punishments.freeze");
         nodes.put("unban", "heimdall.punishments.unban");
         nodes.put("rollback", "heimdall.punishments.unban");
+        // Its own node: it lifts a ban issued on another account, found by the address alone.
+        nodes.put("unbanip", "heimdall.punishments.unbanip");
         nodes.put("history", "heimdall.punishments.history");
         nodes.put("staffhistory", "heimdall.punishments.history");
         nodes.put("banlist", "heimdall.punishments.history");

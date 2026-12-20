@@ -321,6 +321,7 @@ console. `/hwl` still works as a deprecated alias from v2.
 | `tempmute` | `<player> <duration> [reason]` | backend |
 | `kick`, `warn` | `<player> [reason]` | proxy |
 | `unban`, `unwarn` | `<player> [reason]` | proxy |
+| `unbanip` | `<player\|address> [reason]`, lifts the IP ban on that player's last address, whichever account it was issued on | proxy |
 | `unmute` | `<player> [reason]` | backend |
 | `freeze`, `unfreeze` | `<player> [reason]` | backend |
 | `rollback` | `<player>`, lifts their latest active punishment | proxy |
@@ -363,6 +364,7 @@ has no descriptor to hide it with. Running it without a node is refused.
 | `heimdall.punishments.kick` | `/kick`, with or without `/hd` or `/hdp` | op |
 | `heimdall.punishments.warn` | `/warn`, with or without `/hd` or `/hdp` | op |
 | `heimdall.punishments.unban` | `/unban`, `/unmute`, `/unwarn`, `/rollback`, with or without `/hd` or `/hdp` | op |
+| `heimdall.punishments.unbanip` | `/unbanip`, with or without `/hd` or `/hdp` | op |
 | `heimdall.punishments.freeze` | `/freeze`, `/unfreeze`, with or without `/hd`; hear frozen players' chat and logout alerts | op |
 | `heimdall.punishments.history` | `/history`, `/staffhistory`, `/banlist`, with or without `/hd` or `/hdp` | op |
 | `heimdall.punishments.dupeip` | `/dupeip`, `/iphistory`, with or without `/hd` or `/hdp` | op |

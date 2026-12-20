@@ -54,6 +54,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import net.kyori.adventure.text.Component;
 
@@ -118,12 +119,25 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
     private static final List<String> HIDDEN_FLAGS = Collections.unmodifiableList(
             Arrays.asList("-h"));
 
+    private static final LongSupplier SYSTEM_CLOCK = new LongSupplier() {
+        @Override
+        public long getAsLong() {
+            return System.currentTimeMillis();
+        }
+    };
+
     private volatile ModuleContext context;
     private volatile MirrorStore<ActivePunishment> mirror;
     private volatile PunishmentOutbox outbox;
     private volatile LastIpStore lastIps;
     private volatile GeoCountryLookup geo;
-    private volatile long lastFullSyncAt;
+    /** When a sync last succeeded, a 304 included, on {@link #clock}; 0 before one has. */
+    private volatile long lastSyncAt;
+    /**
+     * The clock the mirror's policy and the sync throttle read. The system clock, except in a test
+     * that has to move a day forward without waiting for it.
+     */
+    private volatile LongSupplier clock = SYSTEM_CLOCK;
     /**
      * Whether the bot last said a Heimdall proxy that shows warns is connected. Only a backend
      * reads it: false (the bot has not said, or is older than the field) leaves it showing warns
@@ -224,10 +238,16 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
                 context.logger(),
                 context.platform().dataDirectory().resolve("punishments-mirror.json"),
                 ActivePunishment.class)
+                // No timed expiry. A stale copy of a ban list fails closed: the worst it does is
+                // keep a lifted ban in force until the next sync says otherwise, which a revoke
+                // frame or a full pull corrects. Expiring it on a timer, as the whitelist does,
+                // fails open instead, and did: a day after the last change to the ban list every
+                // entry ran out on a proxy that never restarts, and banned players got in. Rows
+                // leave through a reconcile, a revoke, or their own expiresAt.
                 .policy(MirrorPolicy.builder()
-                        .windowMs(TimeUnit.HOURS.toMillis(24))
-                        .maxExtensionMs(TimeUnit.HOURS.toMillis(24))
+                        .noTimedExpiry()
                         .saveDebounceMs(500)
+                        .clock(clock)
                         .build())
                 .scheduler(context.executors().scheduler())
                 .open();
@@ -386,6 +406,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             bind(ctx, "tempban", "tempban");
             bind(ctx, "ipban", "ipban");
             bind(ctx, "unban", "unban");
+            bind(ctx, "unbanip", "unbanip");
             bind(ctx, "kick", "kick");
             bind(ctx, "warn", "warn");
             bind(ctx, "unwarn", "unwarn");
@@ -632,8 +653,8 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
      * which is a revoke verb, and answers {@code "ban"} for {@code ban}, which is not.
      */
     static boolean isRevokeVerb(String verb) {
-        return "unban".equals(verb) || "unmute".equals(verb) || "unwarn".equals(verb)
-                || "unfreeze".equals(verb) || "rollback".equals(verb);
+        return "unban".equals(verb) || "unbanip".equals(verb) || "unmute".equals(verb)
+                || "unwarn".equals(verb) || "unfreeze".equals(verb) || "rollback".equals(verb);
     }
 
     /**
@@ -671,6 +692,9 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
      * table said otherwise. One answer, so the two cannot disagree again.
      */
     private static String usage(String verb) {
+        if ("unbanip".equals(verb)) {
+            return "/unbanip <player|address> [reason]";
+        }
         if (!takesDuration(verb)) {
             return "/" + verb + " <player> [reason]";
         }
@@ -816,7 +840,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             // "3d" in "/unban Steve 3d ban evasion" as one and drop it out of the reason.
             PunishmentParser.Flags options = PunishmentParser.flags(args);
             if (options.rest.isEmpty()) {
-                source.sendMessage(Msg.legacy("§cUsage: /" + type + " <player> [reason]"));
+                source.sendMessage(Msg.legacy("§cUsage: " + usage(type)));
                 return;
             }
             // Rejected rather than ignored, and rejected before the silence it implies can be read.
@@ -1072,6 +1096,10 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
     private void revoke(final CommandSource source, final String type, final String target,
             final String reason, final boolean silentFlag, final boolean publicFlag) {
         ModuleContext ctx = this.context;
+        if ("unbanip".equals(type)) {
+            unbanIp(ctx, source, target, reason, silentFlag, publicFlag);
+            return;
+        }
         PlayerHandle online = ctx.platform().players().byName(target).orElse(null);
         if (online != null) {
             submitRevoke(source, type, online.uuid().toString(), online.name(), reason,
@@ -1098,6 +1126,108 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             submitRevoke(source, type, resolved.uuid(), resolved.username(), reason,
                     silentFlag, publicFlag);
         });
+    }
+
+    /**
+     * {@code /unbanip <player|address>}: lifts the IP ban that covers an address, whoever it was
+     * issued against.
+     *
+     * <p>{@code /unban} reaches an IP ban only through the account it was issued on. An alt caught
+     * by that ban has no ban of its own, so {@code /unban <alt>} found nothing, and the moderator
+     * had to know which account the ban was issued on. This takes the alt (or the address) and
+     * lifts every IP ban on that address, plus any IP ban issued on the named account itself.
+     *
+     * <p>A player is resolved to the last address this server saw them on, which for an alt that
+     * was refused is the banned address: a refused login is recorded before the ban check. So it
+     * runs where {@link LastIpStore} lives, the proxy or a standalone server, as {@code /ipban}
+     * does. An address typed in full is hashed with the guild's salt and never sent anywhere.
+     *
+     * <p>The lifts go through {@link #revokeMatches} one banned account at a time, so each one is
+     * filed, evicted and announced exactly as {@code /unban <that account>} would have.
+     */
+    private void unbanIp(ModuleContext ctx, CommandSource source, String target, String reason,
+            boolean silentFlag, boolean publicFlag) {
+        if (ctx == null || mirror == null) return;
+        PunishmentSettings settings = PunishmentSettings.from(ctx.config());
+        if (settings.ipSalt.isEmpty()) {
+            source.sendMessage(Msg.legacy("§cIP salt has not been pushed yet. Wait for config."));
+            return;
+        }
+        String uuid = null;
+        String ip;
+        String label;
+        if (looksLikeAddress(target)) {
+            ip = target.trim();
+            label = "that address";
+        } else {
+            PlayerHandle online = ctx.platform().players().byName(target).orElse(null);
+            LastIpStore.PlayerIps seen = null;
+            if (online != null) {
+                uuid = online.uuid().toString();
+                seen = lastIps == null ? null : lastIps.get(uuid);
+            } else if (lastIps != null) {
+                seen = lastIps.byName(target);
+                if (seen != null) uuid = seen.uuid;
+            }
+            ip = seen == null ? null : seen.lastIp;
+            label = (online != null ? online.name() : seen != null && seen.name != null ? seen.name : target)
+                    + "'s address";
+            if ((ip == null || ip.isEmpty()) && uuid == null) {
+                source.sendMessage(Msg.legacy("§cNo last address for §f" + target
+                        + "§c. /unbanip runs on the proxy or a standalone server, for a player who "
+                        + "has connected there, or takes the address itself."));
+                return;
+            }
+        }
+        String digest = ip == null || ip.isEmpty() ? "" : PunishmentIp.hash(ip, settings.ipSalt);
+        List<ActivePunishment> found = new ArrayList<ActivePunishment>();
+        long now = System.currentTimeMillis();
+        if (!digest.isEmpty()) {
+            ActivePunishment onAddress = mirror.get("ipban:" + digest);
+            if (onAddress != null && !onAddress.expired(now)) found.add(onAddress);
+        }
+        if (uuid != null) {
+            List<ActivePunishment> own = activeOf(uuid, new String[] {"ipban"});
+            for (int i = 0; i < own.size(); i++) {
+                if (!found.contains(own.get(i))) found.add(own.get(i));
+            }
+        }
+        found = liftableBy(source, found);
+        if (found.isEmpty()) {
+            source.sendMessage(Msg.legacy("§eNo active IP ban on " + label + "."));
+            return;
+        }
+        // One revoke per banned account: the announcement and the completion index are both per
+        // player, and an address can carry IP bans issued on two different accounts.
+        Map<String, List<ActivePunishment>> byAccount = new java.util.LinkedHashMap<String, List<ActivePunishment>>();
+        for (int i = 0; i < found.size(); i++) {
+            ActivePunishment p = found.get(i);
+            String account = p.targetUuid == null ? "" : p.targetUuid;
+            List<ActivePunishment> group = byAccount.get(account);
+            if (group == null) {
+                group = new ArrayList<ActivePunishment>();
+                byAccount.put(account, group);
+            }
+            group.add(p);
+        }
+        for (Map.Entry<String, List<ActivePunishment>> group : byAccount.entrySet()) {
+            ActivePunishment first = group.getValue().get(0);
+            String bannedUuid = group.getKey().isEmpty() ? null : group.getKey();
+            String bannedName = first.targetName == null || first.targetName.isEmpty()
+                    ? label : first.targetName;
+            revokeMatches(ctx, source, "unban", bannedUuid, bannedName, reason, silentFlag,
+                    publicFlag, group.getValue());
+        }
+    }
+
+    /**
+     * Whether a target is an address rather than a player name.
+     *
+     * <p>A Java Edition name is letters, digits and underscores, so a dot or a colon can only be an
+     * IPv4 or IPv6 address.
+     */
+    static boolean looksLikeAddress(String target) {
+        return target != null && (target.indexOf('.') >= 0 || target.indexOf(':') >= 0);
     }
 
     /**
@@ -1136,22 +1266,103 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         } else {
             matches = activeOf(uuid, revokeTypes(type));
         }
-        // A hidden row is not liftable by somebody it does not exist for. Lifting it would announce
-        // "Adam unbanned Steve" to a server that was never told about the ban, which is the
-        // disclosure hiding it was for, and it would tell the moderator who typed the command that
-        // a punishment they are not allowed to see is there.
-        if (!maySeeHidden(source)) {
-            List<ActivePunishment> visible = new ArrayList<ActivePunishment>();
-            for (int i = 0; i < matches.size(); i++) {
-                if (matches.get(i).hidden) continue;
-                visible.add(matches.get(i));
-            }
-            matches = visible;
-        }
-        if (matches.isEmpty()) {
-            source.sendMessage(Msg.legacy("§eNo active " + typeLabel(type) + " for §f" + name));
+        matches = liftableBy(source, matches);
+        if (!matches.isEmpty()) {
+            revokeMatches(ctx, source, type, uuid, name, reason, silentFlag, publicFlag, matches);
             return;
         }
+        revokeFromBot(ctx, source, type, uuid, name, reason, silentFlag, publicFlag);
+    }
+
+    /**
+     * Asks the bot for what to lift when this server's mirror has nothing for the player.
+     *
+     * <p>The mirror is a copy, and a copy can be behind: a ban issued while this server was cut
+     * off from the bot, say. "No active ban" from the copy alone sent nothing to the bot, so the
+     * moderator was told the player was not banned while the bot went on enforcing it everywhere
+     * else. The bot's answer is the record, so it decides, and when it cannot be asked the reply
+     * says so rather than claiming there is nothing to lift.
+     */
+    private void revokeFromBot(final ModuleContext ctx, final CommandSource source, final String type,
+            final String uuid, final String name, final String reason, final boolean silentFlag,
+            final boolean publicFlag) {
+        final String label = typeLabel(type);
+        if (uuid == null || !ctx.api().isUsable()) {
+            source.sendMessage(Msg.legacy("§eNo active " + label + " for §f" + name
+                    + " §eon this server, and Heimdall is not connected to check. Nothing was revoked."));
+            return;
+        }
+        final boolean seeHidden = maySeeHidden(source);
+        ctx.api().playerPunishments(uuid, seeHidden).whenComplete((data, failure) -> {
+            // Disabled while the lookup was in flight: the settings read further on would NPE.
+            ModuleContext current = HeimdallPunishmentsModule.this.context;
+            if (current == null) return;
+            if (failure != null || data == null) {
+                source.sendMessage(Msg.legacy("§eNo active " + label + " for §f" + name
+                        + " §eon this server, and Heimdall could not be reached to check. Nothing was "
+                        + "revoked; try again once it is back."));
+                return;
+            }
+            List<ActivePunishment> found = liftableBy(source,
+                    activeRows(visibleRows(data.children("punishments"), seeHidden), uuid, type));
+            if (found.isEmpty()) {
+                source.sendMessage(Msg.legacy("§eNo active " + label + " for §f" + name));
+                return;
+            }
+            revokeMatches(current, source, type, uuid, name, reason, silentFlag, publicFlag, found);
+        });
+    }
+
+    /**
+     * The bot's rows for one player that a revoke verb would lift: in force now, of the verb's
+     * types, and for rollback only the newest. The same selection {@link #activeOf} and
+     * {@link #latestActive} make from the mirror.
+     */
+    static List<ActivePunishment> activeRows(List<Payload> rows, String uuid, String type) {
+        List<ActivePunishment> out = new ArrayList<ActivePunishment>();
+        if (rows == null) return out;
+        List<String> types = Arrays.asList(revokeTypes(type));
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < rows.size(); i++) {
+            Payload row = rows.get(i);
+            // The bot derives this from the expiry, so a ban that ran out a minute ago says false.
+            if (!row.bool("active", false)) continue;
+            ActivePunishment p = fromPayload(row);
+            if (p == null || !types.contains(p.type) || p.expired(now)) continue;
+            if (p.id == null || p.id.isEmpty()) continue;
+            if (p.targetUuid == null || p.targetUuid.isEmpty()) p.targetUuid = uuid;
+            out.add(p);
+        }
+        if (!"rollback".equals(type) || out.size() <= 1) return out;
+        ActivePunishment best = null;
+        for (int i = 0; i < out.size(); i++) {
+            if (best == null || out.get(i).issuedAtMillis() >= best.issuedAtMillis()) best = out.get(i);
+        }
+        return Collections.singletonList(best);
+    }
+
+    /**
+     * Drops the rows this sender may not lift.
+     *
+     * <p>A hidden row is not liftable by somebody it does not exist for. Lifting it would announce
+     * "Adam unbanned Steve" to a server that was never told about the ban, which is the
+     * disclosure hiding it was for, and it would tell the moderator who typed the command that
+     * a punishment they are not allowed to see is there.
+     */
+    private List<ActivePunishment> liftableBy(CommandSource source, List<ActivePunishment> matches) {
+        if (maySeeHidden(source)) return matches;
+        List<ActivePunishment> visible = new ArrayList<ActivePunishment>();
+        for (int i = 0; i < matches.size(); i++) {
+            if (matches.get(i).hidden) continue;
+            visible.add(matches.get(i));
+        }
+        return visible;
+    }
+
+    /** Lifts rows already chosen, from the mirror or from the bot, and announces it. */
+    private void revokeMatches(ModuleContext ctx, CommandSource source, String type, String uuid,
+            String name, String reason, boolean silentFlag, boolean publicFlag,
+            List<ActivePunishment> matches) {
         // A hidden row takes the silence decision out of play, in the same way issuing one does.
         // -p plus the silence override would otherwise publish "Adam unbanned Steve" to a server
         // that was never told about the ban: the disclosure hiding it was for, made later and out
@@ -2645,17 +2856,35 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         return id.isEmpty() ? result.string("_id", "") : id;
     }
 
-    private void sync(boolean force) {
-        ModuleContext ctx = this.context;
-        MirrorStore<ActivePunishment> store = this.mirror;
+    /** Package-private for tests, which drive the poll instead of waiting five minutes for it. */
+    void sync(boolean force) {
+        final ModuleContext ctx = this.context;
+        final MirrorStore<ActivePunishment> store = this.mirror;
         if (ctx == null || store == null || !ctx.api().isUsable()) return;
-        if (!force && lastFullSyncAt != 0
-                && System.currentTimeMillis() - lastFullSyncAt < TimeUnit.MINUTES.toMillis(4)) {
+        if (!force && lastSyncAt != 0
+                && clock.getAsLong() - lastSyncAt < TimeUnit.MINUTES.toMillis(4)) {
             return;
         }
-        String etag = syncedSinceStart ? store.lastEtag() : null;
+        final String etag = syncedSinceStart ? store.lastEtag() : null;
         ctx.api().punishmentSync(etag).whenComplete((data, failure) -> {
-            if (failure != null || data == null) return;
+            if (failure != null) {
+                // The mirror is left as it is, and keeps enforcing: it has no timed expiry.
+                ctx.logger().debug(() -> "punishment sync failed; the mirror is unchanged ("
+                        + store.stats() + "): " + failure.getMessage());
+                return;
+            }
+            if (data == null) {
+                // A 304: the bot's set is still the one this mirror's ETag names, so every row
+                // held is confirmed, exactly as a reconcile of the same set would. Only when the
+                // tag sent is still the one held: if the mirror dropped it meanwhile, this answer
+                // is about a set the mirror no longer has, and the next poll pulls in full.
+                if (etag == null || !etag.equals(store.lastEtag())) return;
+                int renewed = store.confirmUnchanged();
+                lastSyncAt = clock.getAsLong();
+                ctx.logger().debug(() -> "punishments unchanged since the last sync; "
+                        + renewed + " confirmed (" + store.stats() + ")");
+                return;
+            }
             try {
                 java.util.Map<String, ActivePunishment> authoritative =
                         new java.util.LinkedHashMap<String, ActivePunishment>();
@@ -2682,7 +2911,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
                 if (!hash.isEmpty()) {
                     store.setLastEtag(hash);
                 }
-                lastFullSyncAt = System.currentTimeMillis();
+                lastSyncAt = clock.getAsLong();
                 replayPendingWrites();
                 rememberMirrorNames();
             } catch (RuntimeException e) {
@@ -3587,6 +3816,11 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
 
     public HeimdallApi api() {
         return context == null ? null : context.api();
+    }
+
+    /** Replaces the clock the mirror and the sync read. Call before the module is enabled. */
+    void clockForTest(LongSupplier value) {
+        this.clock = value == null ? SYSTEM_CLOCK : value;
     }
 
     MirrorStore<ActivePunishment> mirrorForTest() {

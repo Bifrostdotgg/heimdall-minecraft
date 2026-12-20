@@ -3012,6 +3012,33 @@ did, so `VanishSupport` now looks for a missing PremiumVanish at most every five
 on every call. Looking goes through the plugin manager, and on Spigot that lock is also held for every
 synchronous event, so an unthrottled per-player lookup would tie the heartbeat to the main thread.
 
+### D93 - a 304 renews the mirror, and the ban mirror has no timer
+
+**New in 3.0.3.**
+
+**Before:** a `304` to the stored ETag stamped the sync time (whitelist) or did nothing at all
+(punishments), and renewed no entry. Every entry ran out at its 24 hour ceiling a day after the
+last change to the set, while each poll went on answering `304`, so nothing put them back until
+some unrelated change moved the tag. On a proxy that never restarts, IP-banned players got through
+from the second day; only a backend that restarted twice a day still refused them.
+**Now:** `MirrorStore.confirmUnchanged()` applies a `304` as what it is, a verification of the
+whole set: every held entry gets `lastVerified = now` and a renewed expiry, exactly as a reconcile
+of the same set would. Both the whitelist and the punishments sync call it. An entry that runs out
+on its timer (a read or the sweep) also drops the ETag, the same rule as D12, so the next poll is a
+full one. A revoke's `evict` keeps the ETag, because the bot's tag moves once it hears of the revoke.
+
+The punishment mirror also stopped expiring on a timer (`MirrorPolicy.noTimedExpiry()`). A stale
+ban list fails closed: at worst a lifted ban stays in force until the next sync or revoke frame. A
+timer fails open, so a bot outage meant nobody was banned. The whitelist keeps its ceiling, because
+a stale whitelist entry is the one that lets somebody in. A file written under the old 24 hour
+window is read under the new rule, so an upgrade cannot expire it either.
+
+`/unban` and the other revoke verbs ask the bot (`GET punishments/player/<uuid>`) when the mirror
+has nothing for the player, and lift what it names by id. With no bot to ask, the reply says so and
+that nothing was revoked, rather than "no active ban". `/unbanip <player|address>` (node
+`heimdall.punishments.unbanip`) lifts the IP ban on a player's last address, whichever account it
+was issued on, so an alt caught by a ban can be let in by its own name.
+
 ---
 
 ## Structure

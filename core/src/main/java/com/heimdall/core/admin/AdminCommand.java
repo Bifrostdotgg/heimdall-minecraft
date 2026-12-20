@@ -114,6 +114,7 @@ public final class AdminCommand {
                 PunishmentSubcommands.verb("freeze", "<player> [reason]", "freeze a player in place", "freeze"),
                 PunishmentSubcommands.verb("unfreeze", "<player> [reason]", "release a frozen player", "unfreeze"),
                 PunishmentSubcommands.verb("unban", "<player> [reason]", "revoke a ban", "unban"),
+                PunishmentSubcommands.verb("unbanip", "<player|address> [reason]", "lift the IP ban on a player's address", "unbanip"),
                 PunishmentSubcommands.verb("rollback", "<player>", "revoke the latest active punishment", "rollback"),
                 PunishmentSubcommands.verb("history", "<player>", "punishment history", "history"),
                 PunishmentSubcommands.verb("staffhistory", "<staff>", "punishments issued by staff", "staffhistory"),
