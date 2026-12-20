@@ -22,16 +22,23 @@ import java.nio.file.StandardCopyOption;
  */
 public final class InPlaceJar {
 
-    /** The backup's name, under the plugin's data folder. */
-    public static final String PREVIOUS = "previous.jar";
+    /**
+     * The backup, under the plugin's data folder. In a folder of its own so it is never mistaken
+     * for the data-folder fallback jar an operator is told to move into {@code plugins/}.
+     */
+    public static final String PREVIOUS = "backup/previous.jar";
 
     private InPlaceJar() {
     }
 
-    /** Copies {@code ownJar} to {@code <dataDirectory>/previous.jar}, replacing an older backup. */
+    /**
+     * Copies {@code ownJar} to {@code <dataDirectory>/backup/previous.jar}, replacing an older
+     * backup.
+     */
     public static void backup(Path ownJar, Path dataDirectory) throws IOException {
-        Files.createDirectories(dataDirectory);
-        replaceWithCopy(ownJar, dataDirectory.resolve(PREVIOUS));
+        Path previous = dataDirectory.resolve(PREVIOUS);
+        Files.createDirectories(previous.toAbsolutePath().getParent());
+        replaceWithCopy(ownJar, previous);
     }
 
     /**
