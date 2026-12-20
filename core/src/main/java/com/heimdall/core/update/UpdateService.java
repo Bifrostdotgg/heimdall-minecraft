@@ -72,8 +72,27 @@ public final class UpdateService {
     private volatile Registration periodic = Registration.NONE;
     private volatile String installedForRestart = "";
     private volatile java.nio.file.Path installedForRestartTarget;
-    private final java.util.concurrent.atomic.AtomicLong installs =
-            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Guards the restart install's record and its changes: {@link #installs},
+     * {@link #installsRunning}, and every revert, so a conditional revert cannot interleave with
+     * an install writing the same jar.
+     */
+    private final Object installLock = new Object();
+    private long installs;
+    private int installsRunning;
+
+    /** What {@link #revertInstallIf} did. */
+    public enum Revert {
+        /** Undone: the next restart loads the version that was running before. */
+        DONE,
+        /** Tried and failed; the install is still in place. */
+        FAILED,
+        /** Not tried: the restart install has changed since that stamp (an admin's own install). */
+        NOT_OURS,
+        /** Not tried: an install is running right now. Ask again later. */
+        BUSY
+    }
     private boolean started;
 
     public UpdateService(
@@ -287,20 +306,36 @@ public final class UpdateService {
             return InstallOutcome.failed("This platform cannot install updates automatically.");
         }
         String version = Versions.normalize(release.version());
+        synchronized (installLock) {
+            installsRunning++;
+        }
+        InstallOutcome outcome;
+        long stamp = 0L;
         try {
-            InstallOutcome outcome = installer.install(release, downloader);
+            outcome = installer.install(release, downloader);
             if (outcome == null) {
                 return InstallOutcome.failed("The installer reported nothing for " + version + ".");
             }
-            if (outcome.installed() && !outcome.needsManualStep()) {
-                installedForRestart = version;
-                installedForRestartTarget = outcome.target();
-                installs.incrementAndGet();
+            synchronized (installLock) {
+                if (outcome.installed() && !outcome.needsManualStep()) {
+                    installedForRestart = version;
+                    installedForRestartTarget = outcome.target();
+                    stamp = ++installs;
+                }
             }
-            return offerLiveSwap(release, version, outcome);
         } catch (Exception failed) {
             logger.warn("could not install " + version + ": " + rootMessage(failed));
             return InstallOutcome.failed("Update failed: " + rootMessage(failed));
+        } finally {
+            synchronized (installLock) {
+                installsRunning--;
+            }
+        }
+        try {
+            return offerLiveSwap(release, version, outcome).stamped(stamp);
+        } catch (Exception failed) {
+            logger.warn("could not offer the live swap to " + version + ": " + rootMessage(failed));
+            return outcome.stamped(stamp);
         }
     }
 
@@ -320,7 +355,9 @@ public final class UpdateService {
      * restart install is still the one it made and not a later one an admin ran.
      */
     public long installCount() {
-        return installs.get();
+        synchronized (installLock) {
+            return installs;
+        }
     }
 
     /** Where {@link #installedForRestart()} was installed, or {@code null}. */
@@ -334,6 +371,30 @@ public final class UpdateService {
      * @return whether the next restart loads the version that was running before; never throws
      */
     public boolean revertInstall(java.nio.file.Path target) {
+        synchronized (installLock) {
+            return revertLocked(target);
+        }
+    }
+
+    /**
+     * Undoes the restart install at {@code target} only if it is still the one stamped
+     * {@code stamp} (see {@link InstallOutcome#stamp()}) and no install is running, checked and
+     * done under one lock. For the automatic updater, which may only undo its own installs.
+     * Never throws.
+     */
+    public Revert revertInstallIf(java.nio.file.Path target, long stamp) {
+        synchronized (installLock) {
+            if (stamp <= 0L || installs != stamp) {
+                return Revert.NOT_OURS;
+            }
+            if (installsRunning > 0) {
+                return Revert.BUSY;
+            }
+            return revertLocked(target) ? Revert.DONE : Revert.FAILED;
+        }
+    }
+
+    private boolean revertLocked(java.nio.file.Path target) {
         if (installer == null || target == null) {
             return false;
         }
@@ -342,7 +403,7 @@ public final class UpdateService {
             if (reverted) {
                 installedForRestart = "";
                 installedForRestartTarget = null;
-                installs.incrementAndGet();
+                installs++;
             }
             return reverted;
         } catch (Exception failed) {

@@ -182,6 +182,11 @@ public final class FeedService {
     }
 
     private void saveState() {
+        if (closed) {
+            // Swapped out: the next core owns feed-state.properties now. Always called under lock,
+            // which is where closed is set.
+            return;
+        }
         Properties props = new Properties();
         if (etag != null) {
             props.setProperty("etag", etag);

@@ -75,6 +75,10 @@ class AutoUpdaterTest {
     }
 
     private AutoUpdater auto(UpdateService service) {
+        return auto(service, Runnable::run);
+    }
+
+    private AutoUpdater auto(UpdateService service, java.util.concurrent.Executor io) {
         return AutoUpdater.builder()
                 .logger(logger)
                 .service(service)
@@ -84,7 +88,7 @@ class AutoUpdaterTest {
                 .nobodyOnline(empty::get)
                 .clock(() -> clock)
                 .ticker(() -> clock * 1_000_000L)
-                .io(Runnable::run)
+                .io(io)
                 .admins(told::add)
                 .commandLabel(() -> "hd")
                 .build();
@@ -333,6 +337,73 @@ class AutoUpdaterTest {
 
             assertEquals(1, installer.reverts.get(), "the manual install stays");
             assertEquals("3.1.0", service.installedForRestart());
+        }
+
+        @Test
+        @DisplayName("a withdrawal waits while an automatic install is still running")
+        void noWithdrawalMidInstall() {
+            List<Runnable> queued = new ArrayList<Runnable>();
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service, queued::add);
+            auto.afterCheck();
+            queued.remove(0).run();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            published.set(release("3.1.1", SHA, TWO_DAYS_AGO));
+            service.checkNow();
+            auto.afterCheck();
+            assertEquals(1, queued.size(), "the 3.1.1 install is queued, not run");
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+
+            assertEquals(0, installer.reverts.get());
+            queued.remove(0).run();
+            assertEquals("3.1.1", service.installedForRestart());
+        }
+
+        @Test
+        @DisplayName("a held swap's withdrawal leaves an admin's later install alone")
+        void heldSwapAfterManualInstall() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertTrue(hotSwap.swaps.isEmpty(), "held for an empty server");
+
+            hotSwap.accept = false;
+            assertTrue(service.updateNow().installed());
+            int manualSwaps = hotSwap.swaps.size();
+            hotSwap.accept = true;
+            fleet.blocked.add("3.1.0");
+            empty.set(true);
+
+            assertFalse(auto.idleTick());
+            assertFalse(auto.idleTick());
+            auto.afterCheck();
+            assertEquals(0, installer.reverts.get());
+            assertEquals("3.1.0", service.installedForRestart());
+            assertEquals(manualSwaps, hotSwap.swaps.size(), "the held swap is dropped, not run");
+        }
+
+        @Test
+        @DisplayName("a held swap is dropped once an admin installs by hand")
+        void heldSwapDroppedByManualInstall() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            hotSwap.accept = false;
+            assertTrue(service.updateNow().installed());
+            int manualSwaps = hotSwap.swaps.size();
+            hotSwap.accept = true;
+            empty.set(true);
+
+            assertFalse(auto.idleTick());
+            assertEquals(manualSwaps, hotSwap.swaps.size());
+            assertNull(state().attempt());
         }
 
         @Test
