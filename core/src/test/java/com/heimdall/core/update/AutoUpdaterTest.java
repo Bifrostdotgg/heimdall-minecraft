@@ -570,6 +570,55 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("a lost swap's held-up undo is retried by the minute tick, notice and all")
+        void lostSwapRevertRetriedEveryMinute() {
+            mode.set(AutoUpdateMode.LIVE);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            clock += AutoUpdater.SWAP_LOST_MS + 1;
+            installer.during = auto::idleTick;
+            installer.fail = true;
+            assertFalse(service.updateNow().installed());
+            installer.fail = false;
+            assertTrue(auto.joinNotice(false).contains("once that finishes"));
+
+            auto.idleTick();
+            assertEquals(1, installer.reverts.get());
+            assertTrue(auto.joinNotice(false).contains("undone now"), auto.joinNotice(false));
+        }
+
+        @Test
+        @DisplayName("a mode change during the download still lets the swap come back later")
+        void modeChangeDuringDownload() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            installer.during = () -> mode.set(AutoUpdateMode.RESTART);
+            auto.afterCheck();
+            assertTrue(told.get(told.size() - 1).contains("loads on the next restart"), told.toString());
+            assertFalse(told.get(told.size() - 1).contains("nobody is online"), told.toString());
+
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(true);
+            assertTrue(auto.idleTick());
+            assertEquals(1, hotSwap.swaps.size());
+        }
+
+        @Test
+        @DisplayName("no automatic install is queued while an admin's install runs")
+        void noQueueDuringManualInstall() {
+            List<Runnable> queued = new ArrayList<Runnable>();
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service, queued::add);
+            installer.during = auto::afterCheck;
+            assertTrue(service.updateNow().installed());
+            assertTrue(queued.isEmpty());
+        }
+
+        @Test
         @DisplayName("a manual reinstall over an automatic one is not withdrawn later")
         void manualReinstallOverAutomatic() {
             UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));

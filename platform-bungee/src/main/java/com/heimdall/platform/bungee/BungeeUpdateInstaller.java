@@ -1,5 +1,6 @@
 package com.heimdall.platform.bungee;
 
+import com.heimdall.core.BuildConstants;
 import com.heimdall.core.http.model.PluginRelease;
 import com.heimdall.core.log.HeimdallLogger;
 import com.heimdall.core.update.DownloadRefusedException;
@@ -66,7 +67,11 @@ final class BungeeUpdateInstaller implements UpdateInstaller {
                 // means a failed swap is reported as "check plugins/ before restarting".
                 if (!replaced) {
                     try {
-                        InPlaceJar.backup(ownJar.toPath(), dataDirectory);
+                        String running = BuildConstants.VERSION;
+                        if (!InPlaceJar.backup(ownJar.toPath(), dataDirectory, running)) {
+                            logger.warn("the jar in plugins/ is not the running " + running
+                                    + ", so no copy of it is kept; an undo will not be possible");
+                        }
                     } catch (IOException noBackup) {
                         logger.warn("could not keep a copy of the running jar before replacing it: "
                                 + noBackup.getMessage());

@@ -1,10 +1,15 @@
 package com.heimdall.core.update;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * The backup a proxy installer keeps before it overwrites its own running jar, and the way back
@@ -33,15 +38,54 @@ public final class InPlaceJar {
 
     /**
      * Copies {@code ownJar} to {@code <dataDirectory>/backup/previous.jar}, replacing an older
-     * backup.
+     * backup, but only when the jar on disk is {@code runningVersion}. A jar that says it is another
+     * version (one a rolled-back swap left behind, say) is not what is running, so it gets no backup
+     * and an undo answers false rather than restoring it.
+     *
+     * @return whether a backup was made
      */
-    public static void backup(Path ownJar, Path dataDirectory) throws IOException {
+    public static boolean backup(Path ownJar, Path dataDirectory, String runningVersion)
+            throws IOException {
         Path previous = dataDirectory.resolve(PREVIOUS);
         // First, so a copy that fails leaves no backup at all rather than an older one that a
         // revert would restore over a newer jar.
         Files.deleteIfExists(previous);
+        String onDisk = jarVersion(ownJar);
+        // A jar with no readable plugin.yml cannot be checked; every release jar has one, so this
+        // is only ever a test stand-in.
+        if (onDisk != null && !Versions.normalize(onDisk).equals(Versions.normalize(runningVersion))) {
+            return false;
+        }
         Files.createDirectories(previous.toAbsolutePath().getParent());
         replaceWithCopy(ownJar, previous);
+        return true;
+    }
+
+    /** The {@code version:} in a jar's plugin.yml, or {@code null} when it cannot be read. */
+    static String jarVersion(Path jar) {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry entry = zip.getEntry("plugin.yml");
+            if (entry == null) {
+                return null;
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    zip.getInputStream(entry), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("version:")) {
+                        String value = line.substring("version:".length()).trim();
+                        if (value.length() >= 2 && (value.charAt(0) == '"' || value.charAt(0) == '\'')
+                                && value.charAt(value.length() - 1) == value.charAt(0)) {
+                            value = value.substring(1, value.length() - 1);
+                        }
+                        return value.isEmpty() ? null : value;
+                    }
+                }
+                return null;
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
     }
 
     /**

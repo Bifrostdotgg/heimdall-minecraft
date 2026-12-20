@@ -3069,7 +3069,8 @@ install undone, unless an admin has run `/hd update` since. Each install carries
 still current, so a manual install also drops a held automatic swap. One install runs at a time.
 A mode change away from live swapping sets a held swap aside for the restart; it is offered again
 if the mode goes back while its install is still current. The proxy installers back up the
-running jar only until they first replace it, so the backup is always what is running.
+jar in `plugins/` only until they first replace it, and only when its plugin.yml names the running
+version, so a backup is never of another version; with none, an undo says so.
 
 The feed (`com.heimdall.core.feed`) is fetched unauthenticated from
 `https://api.bifrost.gg/plugin/feed` at start and every six hours with jitter, with
