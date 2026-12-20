@@ -87,10 +87,6 @@ public final class InstallOutcome {
     }
 
     /**
-     * Whether the jar landed somewhere the next restart will not load it from, so an operator has
-     * to move it (the Windows proxy fallback). {@link #message()} says where it is.
-     */
-    /**
      * Which restart install this outcome made, as {@link UpdateService#installCount()} stood right
      * after it, or 0 when it changed nothing for the restart (a failure, or a manual step).
      */
@@ -103,6 +99,10 @@ public final class InstallOutcome {
         return new InstallOutcome(installed, message, target, pendingSwap, swapRefused, manual, value);
     }
 
+    /**
+     * Whether the jar landed somewhere the next restart will not load it from, so an operator has
+     * to move it (the Windows proxy fallback). {@link #message()} says where it is.
+     */
     public boolean needsManualStep() {
         return manual;
     }

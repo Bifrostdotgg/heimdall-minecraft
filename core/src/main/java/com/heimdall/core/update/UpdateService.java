@@ -307,6 +307,12 @@ public final class UpdateService {
         }
         String version = Versions.normalize(release.version());
         synchronized (installLock) {
+            if (installsRunning > 0) {
+                // Two installs would race for the same jar and its backup (a /hd update while the
+                // automatic one downloads, say), and the loser would fall back to a manual step.
+                return InstallOutcome.failed(
+                        "Another update is being installed right now. Try again in a minute.");
+            }
             installsRunning++;
         }
         InstallOutcome outcome;
@@ -377,12 +383,11 @@ public final class UpdateService {
     }
 
     /**
-     * Undoes the restart install at {@code target} only if it is still the one stamped
-     * {@code stamp} (see {@link InstallOutcome#stamp()}) and no install is running, checked and
+     * Undoes the restart install only if it is still the one stamped {@code stamp} (see {@link InstallOutcome#stamp()}) and no install is running, checked and
      * done under one lock. For the automatic updater, which may only undo its own installs.
      * Never throws.
      */
-    public Revert revertInstallIf(java.nio.file.Path target, long stamp) {
+    public Revert revertInstallIf(long stamp) {
         synchronized (installLock) {
             if (stamp <= 0L || installs != stamp) {
                 return Revert.NOT_OURS;
@@ -390,7 +395,15 @@ public final class UpdateService {
             if (installsRunning > 0) {
                 return Revert.BUSY;
             }
-            return revertLocked(target) ? Revert.DONE : Revert.FAILED;
+            // The stamp still being current means the recorded target is that install's own.
+            return revertLocked(installedForRestartTarget) ? Revert.DONE : Revert.FAILED;
+        }
+    }
+
+    /** Whether an install is running right now. */
+    public boolean installing() {
+        synchronized (installLock) {
+            return installsRunning > 0;
         }
     }
 

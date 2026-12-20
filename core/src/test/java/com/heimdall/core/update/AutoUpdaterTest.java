@@ -407,6 +407,115 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("installs are stamped, one runs at a time, and a revert needs a current stamp")
+        void stamps() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            InstallOutcome first = service.install(published.get());
+            assertEquals(1L, first.stamp());
+            assertEquals(UpdateService.Revert.NOT_OURS, service.revertInstallIf(0L));
+            assertEquals(UpdateService.Revert.NOT_OURS, service.revertInstallIf(2L));
+
+            final List<Object> inside = new ArrayList<Object>();
+            installer.during = () -> {
+                inside.add(service.revertInstallIf(1L));
+                inside.add(service.install(published.get()).message());
+            };
+            InstallOutcome second = service.install(published.get());
+            assertEquals(UpdateService.Revert.BUSY, inside.get(0));
+            assertTrue(inside.get(1).toString().contains("Another update"), inside.toString());
+            assertEquals(2, installer.calls.get(), "the overlapping install never reached the jar");
+            assertEquals(0, installer.reverts.get());
+
+            assertEquals(2L, second.stamp());
+            assertEquals(UpdateService.Revert.NOT_OURS, service.revertInstallIf(1L));
+            assertEquals(UpdateService.Revert.DONE, service.revertInstallIf(2L));
+            assertEquals("", service.installedForRestart());
+            assertEquals(UpdateService.Revert.NOT_OURS, service.revertInstallIf(2L), "used up");
+        }
+
+        @Test
+        @DisplayName("a mode change hands a held swap back to the restart, which a block withdraws")
+        void modeChangeThenBlock() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            mode.set(AutoUpdateMode.RESTART);
+            assertFalse(auto.idleTick());
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+
+            assertEquals(1, installer.reverts.get());
+            assertEquals("", service.installedForRestart());
+        }
+
+        @Test
+        @DisplayName("a held swap's failed withdrawal is reported once")
+        void heldWithdrawalReportedOnce() {
+            mode.set(AutoUpdateMode.EMPTY);
+            empty.set(false);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+
+            installer.canRevert = false;
+            fleet.blocked.add("3.1.0");
+            empty.set(true);
+            auto.idleTick();
+            auto.afterCheck();
+            auto.afterCheck();
+
+            long reports = told.stream().filter(line -> line.contains("withdrew")).count();
+            assertEquals(1L, reports, told.toString());
+        }
+
+        @Test
+        @DisplayName("a download needing a hand keeps the earlier automatic install withdrawable")
+        void manualStepKeepsOwnership() {
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals("3.1.0", service.installedForRestart());
+
+            installer.manual = true;
+            published.set(release("3.1.1", SHA, TWO_DAYS_AGO));
+            service.checkNow();
+            auto.afterCheck();
+            assertEquals(2, installer.calls.get());
+            assertEquals("3.1.0", service.installedForRestart());
+
+            fleet.blocked.add("3.1.0");
+            auto.afterCheck();
+            assertEquals(1, installer.reverts.get());
+        }
+
+        @Test
+        @DisplayName("a lost swap's undo held up by a running install happens once it finishes")
+        void lostSwapRevertRetried() {
+            mode.set(AutoUpdateMode.LIVE);
+            UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
+            AutoUpdater auto = auto(service);
+            auto.afterCheck();
+            assertEquals(1, hotSwap.swaps.size());
+
+            clock += AutoUpdater.SWAP_LOST_MS + 1;
+            installer.during = auto::idleTick;
+            installer.fail = true;
+            assertFalse(service.updateNow().installed(), "the admin's own install fails");
+            installer.fail = false;
+            assertEquals(0, installer.reverts.get());
+            assertTrue(told.get(told.size() - 1).contains("once that finishes"), told.toString());
+
+            auto.afterCheck();
+            assertEquals(1, installer.reverts.get());
+            assertTrue(told.get(told.size() - 1).contains("undone now"), told.toString());
+            auto.afterCheck();
+            assertEquals(1, installer.reverts.get(), "once");
+        }
+
+        @Test
         @DisplayName("a manual reinstall over an automatic one is not withdrawn later")
         void manualReinstallOverAutomatic() {
             UpdateService service = checked(release("3.1.0", SHA, TWO_DAYS_AGO));
@@ -679,10 +788,22 @@ class AutoUpdaterTest {
         final AtomicInteger reverts = new AtomicInteger();
         boolean canRevert = true;
         boolean manual;
+        /** Runs inside install, while the install counts as running. */
+        Runnable during;
+        boolean fail;
 
         @Override
-        public InstallOutcome install(PluginRelease release, UpdateDownloader downloader) {
+        public InstallOutcome install(PluginRelease release, UpdateDownloader downloader)
+                throws IOException {
             calls.incrementAndGet();
+            Runnable hook = during;
+            if (hook != null) {
+                during = null;
+                hook.run();
+            }
+            if (fail) {
+                throw new IOException("disk full");
+            }
             return manual
                     ? InstallOutcome.manual(dir.resolve("heimdall-3.1.0.jar"), "Move it by hand.")
                     : InstallOutcome.installed(dir.resolve("heimdall.jar"), "Installed.");
