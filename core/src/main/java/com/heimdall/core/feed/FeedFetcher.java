@@ -54,10 +54,15 @@ public interface FeedFetcher {
      */
     Result fetch(String etag) throws IOException;
 
-    /** The production fetcher: 10 s timeouts, no redirects, a 64 KiB cap. */
+    /**
+     * The production fetcher: 10 s connect and per-read timeouts, 30 s for the whole body, no
+     * redirects, a 64 KiB cap.
+     */
     final class Http implements FeedFetcher {
 
         private static final int TIMEOUT_MS = 10_000;
+        /** The whole read, not one socket read: a server dribbling bytes cannot hold a thread. */
+        private static final long TOTAL_MS = 30_000;
 
         private final String url;
 
@@ -101,7 +106,11 @@ public interface FeedFetcher {
                 byte[] buffer = new byte[8192];
                 int total = 0;
                 int n;
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(TOTAL_MS);
                 while ((n = in.read(buffer)) != -1) {
+                    if (System.nanoTime() - deadline > 0) {
+                        throw new IOException("the feed took longer than " + TOTAL_MS + " ms to read");
+                    }
                     total += n;
                     if (total > SignedFeed.MAX_BYTES) {
                         throw new IOException("the feed is larger than " + SignedFeed.MAX_BYTES + " bytes");

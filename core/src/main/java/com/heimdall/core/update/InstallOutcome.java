@@ -50,14 +50,10 @@ public final class InstallOutcome {
     private final Path target;
     private final HotSwap.Staged pendingSwap;
     private final boolean swapRefused;
+    private final boolean manual;
 
     private InstallOutcome(boolean installed, String message, Path target) {
-        this(installed, message, target, null);
-    }
-
-    private InstallOutcome(
-            boolean installed, String message, Path target, HotSwap.Staged pendingSwap) {
-        this(installed, message, target, pendingSwap, false);
+        this(installed, message, target, null, false, false);
     }
 
     private InstallOutcome(
@@ -65,22 +61,32 @@ public final class InstallOutcome {
             String message,
             Path target,
             HotSwap.Staged pendingSwap,
-            boolean swapRefused) {
+            boolean swapRefused,
+            boolean manual) {
         this.installed = installed;
         this.message = message == null ? "" : message;
         this.target = target;
         this.pendingSwap = pendingSwap;
         this.swapRefused = swapRefused;
+        this.manual = manual;
     }
 
     /** This outcome with a different message, keeping everything else. */
     public InstallOutcome withMessage(String replacement) {
-        return new InstallOutcome(installed, replacement, target, pendingSwap);
+        return new InstallOutcome(installed, replacement, target, pendingSwap, swapRefused, manual);
     }
 
     /** This outcome carrying a live swap to start once it has been reported. */
     public InstallOutcome withPendingSwap(HotSwap.Staged staged, String replacement) {
-        return new InstallOutcome(installed, replacement, target, staged);
+        return new InstallOutcome(installed, replacement, target, staged, swapRefused, manual);
+    }
+
+    /**
+     * Whether the jar landed somewhere the next restart will not load it from, so an operator has
+     * to move it (the Windows proxy fallback). {@link #message()} says where it is.
+     */
+    public boolean needsManualStep() {
+        return manual;
     }
 
     /** The live swap waiting to start, or {@code null} when this install applies on restart. */
@@ -109,11 +115,11 @@ public final class InstallOutcome {
         }
         if (accepted) {
             return new InstallOutcome(installed, message + " Swapping it in now; logins pause for "
-                    + "a few seconds.", target, null, false);
+                    + "a few seconds.", target, null, false, manual);
         }
         return new InstallOutcome(installed, message + " The live swap could not start (another "
                 + "swap is running, or the server is stopping), so it applies on the next restart.",
-                target, null, true);
+                target, null, true, manual);
     }
 
     /** Whether a live swap was requested and refused, so the update applies on restart only. */
@@ -130,6 +136,15 @@ public final class InstallOutcome {
      */
     public static InstallOutcome installed(Path target, String message) {
         return new InstallOutcome(true, message, target);
+    }
+
+    /**
+     * The new jar is downloaded but the next restart will not load it until an operator moves it.
+     *
+     * @param message where it is and what to do with it
+     */
+    public static InstallOutcome manual(Path target, String message) {
+        return new InstallOutcome(true, message, target, null, false, true);
     }
 
     /** Nothing newer than what is running, so nothing was downloaded. */

@@ -40,6 +40,9 @@ package com.heimdall.core.update;
  */
 public final class Versions {
 
+    private static final java.util.regex.Pattern STABLE_CORE =
+            java.util.regex.Pattern.compile("\\d+(\\.\\d+)*");
+
     private Versions() {
     }
 
@@ -84,10 +87,8 @@ public final class Versions {
             return true;
         }
         String plain = stripBuild(normalize(version));
-        if (!hasDigit(core(plain))) {
-            return true;
-        }
-        return plain.indexOf('-') >= 0;
+        // Stable is only dotted numbers: "3.1.1rc1", "3.1.1.rc1" and "3.1.1_beta" are not.
+        return plain.indexOf('-') >= 0 || !STABLE_CORE.matcher(plain).matches();
     }
 
     /**

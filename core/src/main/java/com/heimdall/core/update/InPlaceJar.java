@@ -37,6 +37,9 @@ public final class InPlaceJar {
      */
     public static void backup(Path ownJar, Path dataDirectory) throws IOException {
         Path previous = dataDirectory.resolve(PREVIOUS);
+        // First, so a copy that fails leaves no backup at all rather than an older one that a
+        // revert would restore over a newer jar.
+        Files.deleteIfExists(previous);
         Files.createDirectories(previous.toAbsolutePath().getParent());
         replaceWithCopy(ownJar, previous);
     }
@@ -46,8 +49,9 @@ public final class InPlaceJar {
      *
      * <ul>
      *   <li>{@code target} is the running jar: the backup goes back over it.
-     *   <li>{@code target} is anywhere else (the data-folder fallback when the jar could not be
-     *       replaced): it is deleted, since the running jar was never touched.
+     *   <li>{@code target} is the data-folder fallback ({@code <dataDirectory>/heimdall-*.jar},
+     *       written when the jar could not be replaced): it is deleted, since the running jar was
+     *       never touched. Any other path is left alone and the answer is false.
      * </ul>
      *
      * @return whether the restart will load what the backup holds (or the untouched jar); false when
@@ -64,6 +68,15 @@ public final class InPlaceJar {
             }
             replaceWithCopy(previous, ownJar);
             return true;
+        }
+        // Only ever the data-folder fallback this class's installers write. A record edited by
+        // hand must not be able to name any other file for deletion.
+        Path name = target.getFileName();
+        Path parent = target.toAbsolutePath().normalize().getParent();
+        if (name == null || parent == null
+                || !parent.equals(dataDirectory.toAbsolutePath().normalize())
+                || !name.toString().startsWith("heimdall-") || !name.toString().endsWith(".jar")) {
+            return false;
         }
         Files.deleteIfExists(target);
         return true;

@@ -53,4 +53,29 @@ class InPlaceJarTest {
         assertFalse(Files.exists(fallback));
         assertFalse(InPlaceJar.restore(null, null, dir));
     }
+
+    @Test
+    @DisplayName("a revert never deletes a file outside the data-folder fallback")
+    void refusesOtherPaths() throws Exception {
+        Path elsewhere = dir.resolve("config.yml");
+        Files.write(elsewhere, bytes("keep"));
+        assertFalse(InPlaceJar.restore(elsewhere, dir.resolve("heimdall.jar"), dir.resolve("data")));
+        assertTrue(Files.exists(elsewhere));
+    }
+
+    @Test
+    @DisplayName("a backup that fails leaves no older backup behind")
+    void failedBackupClearsTheOldOne() throws Exception {
+        Path own = dir.resolve("heimdall.jar");
+        Path data = dir.resolve("data");
+        Files.write(own, bytes("old"));
+        InPlaceJar.backup(own, data);
+        Files.delete(own);
+        try {
+            InPlaceJar.backup(own, data);
+        } catch (java.io.IOException expected) {
+            // the copy has nothing to read
+        }
+        assertFalse(Files.exists(data.resolve(InPlaceJar.PREVIOUS)));
+    }
 }

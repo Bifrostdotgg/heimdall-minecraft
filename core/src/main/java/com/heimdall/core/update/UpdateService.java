@@ -71,6 +71,7 @@ public final class UpdateService {
     private volatile Published published = Published.NOTHING;
     private volatile Registration periodic = Registration.NONE;
     private volatile String installedForRestart = "";
+    private volatile java.nio.file.Path installedForRestartTarget;
     private boolean started;
 
     public UpdateService(
@@ -289,8 +290,9 @@ public final class UpdateService {
             if (outcome == null) {
                 return InstallOutcome.failed("The installer reported nothing for " + version + ".");
             }
-            if (outcome.installed()) {
+            if (outcome.installed() && !outcome.needsManualStep()) {
                 installedForRestart = version;
+                installedForRestartTarget = outcome.target();
             }
             return offerLiveSwap(release, version, outcome);
         } catch (Exception failed) {
@@ -309,6 +311,11 @@ public final class UpdateService {
         return installedForRestart;
     }
 
+    /** Where {@link #installedForRestart()} was installed, or {@code null}. */
+    public java.nio.file.Path installedForRestartTarget() {
+        return installedForRestartTarget;
+    }
+
     /**
      * Undoes this process's restart install at {@code target}; see {@link UpdateInstaller#revert}.
      *
@@ -322,6 +329,7 @@ public final class UpdateService {
             boolean reverted = installer.revert(target);
             if (reverted) {
                 installedForRestart = "";
+                installedForRestartTarget = null;
             }
             return reverted;
         } catch (Exception failed) {
@@ -353,6 +361,10 @@ public final class UpdateService {
                     + "swapped in live: " + staged.problem());
             return outcome.withMessage(outcome.message() + " It cannot be swapped in live: "
                     + staged.problem() + ".");
+        }
+        if (outcome.needsManualStep()) {
+            // The restart will not load it until it is moved, so the message must keep saying so.
+            return outcome.withPendingSwap(staged, outcome.message());
         }
         return outcome.withPendingSwap(staged, "Downloaded and verified Heimdall " + version
                 + ", and installed it for the next restart.");

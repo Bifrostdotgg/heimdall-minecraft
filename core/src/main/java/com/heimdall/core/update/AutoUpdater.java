@@ -74,6 +74,13 @@ public final class AutoUpdater {
     /** How many refused swap requests before a staged swap is left to the restart. */
     static final int MAX_SWAP_REFUSALS = 5;
 
+    /**
+     * How long after the shell accepted a swap this core may still be running before the swap is
+     * taken as lost. An accepted swap replaces this core within seconds; one still running after
+     * this long was refused by the shell after it was accepted (the new core would not load).
+     */
+    static final long SWAP_LOST_MS = TimeUnit.MINUTES.toMillis(3);
+
     /** Where a line for admins goes: online admins and the console. */
     public interface Admins {
 
@@ -95,6 +102,19 @@ public final class AutoUpdater {
     private final AtomicBoolean installing = new AtomicBoolean();
     private final Object pendingLock = new Object();
     private Pending pending;
+
+    /** The swap the shell accepted and has not yet carried out, and when. Under pendingLock. */
+    private Pending requested;
+    private long requestedAtMs;
+
+    /** An attempt this core is the result of, cleared once it has fully started. */
+    private volatile AutoUpdateState.Attempt startedAs;
+
+    /** A version downloaded where the restart will not load it, waiting for an operator. */
+    private volatile String manualVersion = "";
+
+    /** A blocked restart install already reported, so it is reported once. */
+    private volatile String reportedBlocked = "";
 
     /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
     private volatile String lastRefused = "";
@@ -137,9 +157,10 @@ public final class AutoUpdater {
             }
             String running = service.currentVersion();
             if (Versions.compare(running, attempt.version()) >= 0) {
-                state.clearAttempt();
-                logger.info("Heimdall updated itself to " + running + " automatically (from "
-                        + attempt.from() + ").");
+                // Not cleared yet: this core is still starting, and if anything after this point
+                // throws, the shell rolls back to the old core, which must find the attempt to
+                // record the failure. confirmStarted() clears it.
+                startedAs = attempt;
                 return;
             }
             state.markFailed(attempt.version());
@@ -156,6 +177,26 @@ public final class AutoUpdater {
             admins.tell(line);
         } catch (RuntimeException broken) {
             logger.error("could not read back the last automatic update", broken);
+        }
+    }
+
+    /**
+     * Called once this generation has finished starting. Only then is a live swap to it a
+     * success: until here a late failure in the core's start rolls the shell back to the old core.
+     * Never throws.
+     */
+    public void confirmStarted() {
+        AutoUpdateState.Attempt attempt = startedAs;
+        if (attempt == null) {
+            return;
+        }
+        startedAs = null;
+        try {
+            state.clearAttempt();
+            logger.info("Heimdall updated itself to " + service.currentVersion()
+                    + " automatically (from " + attempt.from() + ").");
+        } catch (RuntimeException broken) {
+            logger.error("could not clear the automatic update record", broken);
         }
     }
 
@@ -186,6 +227,10 @@ public final class AutoUpdater {
             }
             final String version = Versions.normalize(release.version());
             if (version.equals(service.installedForRestart())) {
+                if (fleet().blocked(version) && !holding()) {
+                    withdrawRestartInstall(version);
+                    return;
+                }
                 idleTick();
                 return;
             }
@@ -236,6 +281,9 @@ public final class AutoUpdater {
         if (state.hasFailed(version)) {
             return "it failed to start on this server before";
         }
+        if (version.equals(manualVersion)) {
+            return "it is downloaded and waits to be moved into plugins/ by hand (see the console)";
+        }
         FleetControls fleet = fleet();
         if (fleet.paused()) {
             return "Heimdall has paused automatic updates for now";
@@ -272,6 +320,14 @@ public final class AutoUpdater {
             return;
         }
         standingNotice = "";
+        if (outcome.needsManualStep()) {
+            // The Windows proxy fallback: the running jar could not be replaced, so neither the
+            // restart nor a live swap would stick. Say what the installer said, once.
+            manualVersion = version;
+            admins.tell("Heimdall " + version + " was downloaded automatically but needs a hand: "
+                    + outcome.message());
+            return;
+        }
         HotSwap.Staged staged = outcome.pendingSwap();
         if (current.swapsLive() && staged != null) {
             synchronized (pendingLock) {
@@ -299,8 +355,24 @@ public final class AutoUpdater {
      */
     public boolean idleTick() {
         Pending held;
+        Pending asked;
         synchronized (pendingLock) {
             held = pending;
+            asked = requested;
+            if (asked != null && clock.getAsLong() - requestedAtMs < SWAP_LOST_MS) {
+                return false;
+            }
+            if (asked != null) {
+                requested = null;
+            }
+        }
+        if (asked != null) {
+            try {
+                lostSwap(asked);
+            } catch (RuntimeException broken) {
+                logger.error("could not record the lost automatic swap", broken);
+            }
+            return false;
         }
         if (held == null) {
             return false;
@@ -340,6 +412,12 @@ public final class AutoUpdater {
     }
 
     private boolean swap(Pending held) {
+        synchronized (pendingLock) {
+            if (requested != null) {
+                // One swap in flight at a time, so its record on disk is never overwritten.
+                return false;
+            }
+        }
         try {
             state.beginAttempt(held.version, service.currentVersion(), held.target);
         } catch (IOException notRecorded) {
@@ -356,6 +434,10 @@ public final class AutoUpdater {
             accepted = false;
         }
         if (accepted) {
+            synchronized (pendingLock) {
+                requested = held;
+                requestedAtMs = clock.getAsLong();
+            }
             logger.info("swapping in Heimdall " + held.version + " automatically; logins pause for a "
                     + "few seconds");
             return true;
@@ -373,6 +455,49 @@ public final class AutoUpdater {
                     + " refused requests; it loads on the next restart");
         }
         return false;
+    }
+
+    /**
+     * A swap the shell accepted that never replaced this core: the shell refused the new core when
+     * it came to load it. Treated like a core that failed to start.
+     */
+    private void lostSwap(Pending asked) {
+        AutoUpdateState.Attempt attempt = state.attempt();
+        if (attempt != null && asked.version.equals(attempt.version())) {
+            state.clearAttempt();
+        }
+        state.markFailed(asked.version);
+        boolean reverted = service.revertInstall(asked.target);
+        String running = service.currentVersion();
+        String line = "The automatic live swap to Heimdall " + asked.version + " did not happen: the "
+                + "new core would not load (the console has why). This server is still on " + running
+                + ". " + (reverted
+                        ? "Its restart install was undone too, so a restart keeps " + running + ". "
+                        : "Check plugins/ before restarting: the " + asked.version
+                                + " jar may still be there and would load on the next restart. ")
+                + "It will not be installed automatically again.";
+        standingNotice = line;
+        admins.tell(line);
+    }
+
+    /** Undoes a restart install of a version the fleet has since withdrawn. Reports once. */
+    private void withdrawRestartInstall(String version) {
+        Path target = service.installedForRestartTarget();
+        boolean reverted = target != null && service.revertInstall(target);
+        if (reverted || !version.equals(reportedBlocked)) {
+            reportedBlocked = version;
+            admins.tell("Heimdall withdrew " + version + " from automatic updates after it was "
+                    + "installed here. " + (reverted
+                            ? "The restart install was undone, so a restart keeps "
+                                    + service.currentVersion() + "."
+                            : "It could not be undone; it is still installed for the next restart."));
+        }
+    }
+
+    private boolean holding() {
+        synchronized (pendingLock) {
+            return pending != null || requested != null;
+        }
     }
 
     private void drop(Pending held) {

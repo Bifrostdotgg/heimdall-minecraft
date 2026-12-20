@@ -102,6 +102,10 @@ public final class FeedService {
     private final Random random;
 
     private final Object lock = new Object();
+    /** Set when this generation's poll is closed; a fetch still in flight then changes nothing. */
+    private volatile boolean closed;
+    /** The last rejection reported at WARN, so the same one is not repeated every poll. */
+    private String lastRejection;
     private PluginFeed current;
     private String etag;
     private long highestSerial;
@@ -163,8 +167,12 @@ public final class FeedService {
                 byte[] bytes = Files.readAllBytes(envelopeFile);
                 PluginFeed feed = PluginFeed.parse(SignedFeed.open(
                         new String(bytes, StandardCharsets.UTF_8), keys));
+                if (feed.serial() < highestSerial) {
+                    // Older than one this server already accepted: a lost write or a swapped file.
+                    throw new FeedRejectedException("it is older than serial " + highestSerial);
+                }
                 current = feed;
-                highestSerial = Math.max(highestSerial, feed.serial());
+                highestSerial = feed.serial();
             } catch (IOException | FeedRejectedException unusable) {
                 // Without a trusted copy the ETag would make the server answer 304 forever.
                 etag = null;
@@ -230,6 +238,7 @@ public final class FeedService {
         return Registration.once(new Runnable() {
             @Override
             public void run() {
+                FeedService.this.closed = true;
                 synchronized (handleLock) {
                     closed[0] = true;
                     if (handle[0] != null) {
@@ -286,6 +295,10 @@ public final class FeedService {
         }
         List<Announcement> fresh = null;
         synchronized (lock) {
+            if (closed) {
+                // A newer core owns the files now; this answer is for nobody.
+                return;
+            }
             lastCheckMs = clock.getAsLong();
             lastProblem = null;
             if (result.kind() == FeedFetcher.Result.Kind.BODY) {
@@ -305,7 +318,12 @@ public final class FeedService {
             feed = PluginFeed.parse(SignedFeed.open(result.body(), keys));
         } catch (FeedRejectedException rejected) {
             lastProblem = "ignored a feed: " + rejected.getMessage();
-            logger.warn("announcement feed: " + lastProblem);
+            if (!lastProblem.equals(lastRejection)) {
+                lastRejection = lastProblem;
+                logger.warn("announcement feed: " + lastProblem);
+            } else {
+                logger.debug(() -> "announcement feed: " + rejected.getMessage());
+            }
             return null;
         }
         if (current != null && feed.serial() == current.serial()) {
@@ -316,7 +334,10 @@ public final class FeedService {
         if (feed.serial() < highestSerial || (current != null && feed.serial() < current.serial())) {
             lastProblem = "ignored a feed with serial " + feed.serial()
                     + ", older than " + highestSerial + " (a replay, or a reset on the server)";
-            logger.warn("announcement feed: " + lastProblem);
+            if (!lastProblem.equals(lastRejection)) {
+                lastRejection = lastProblem;
+                logger.warn("announcement feed: " + lastProblem);
+            }
             return null;
         }
         try {
@@ -327,6 +348,7 @@ public final class FeedService {
         current = feed;
         etag = result.etag();
         highestSerial = feed.serial();
+        lastRejection = null;
         prune();
         List<Announcement> fresh = new ArrayList<Announcement>();
         for (Announcement a : feed.live(audience.get(), clock.getAsLong())) {
@@ -358,6 +380,9 @@ public final class FeedService {
 
     /** Tells the console and every online admin about announcements that just arrived. */
     private void announce(List<Announcement> fresh) {
+        if (closed) {
+            return;
+        }
         for (Announcement a : fresh) {
             logger.info("Heimdall announcement (" + a.severity().name().toLowerCase(Locale.ROOT) + "): "
                     + a.title() + (a.body().isEmpty() ? "" : ". " + a.body().replace('\n', ' '))
