@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -122,7 +123,7 @@ public final class AutoUpdater {
     private volatile long autoInstall;
 
     /** A lost swap whose restart install could not be undone yet because an install was running. */
-    private volatile Pending revertLater;
+    private final AtomicReference<Pending> revertLater = new AtomicReference<Pending>();
 
     /**
      * A held swap set aside because the mode stopped swapping live, offered again if the mode goes
@@ -379,6 +380,13 @@ public final class AutoUpdater {
             }
             return;
         }
+        if (!current.swapsLive() && staged != null) {
+            // The mode stopped swapping live during the download: set it aside, as a held swap is,
+            // so switching back still swaps it in.
+            synchronized (pendingLock) {
+                parked = new Pending(version, outcome.target(), staged, outcome.stamp());
+            }
+        }
         String live = current.swapsLive()
                 ? " It cannot be swapped in live, so it waits for the restart." : "";
         admins.tell("Heimdall " + version + " was installed automatically and loads on the next "
@@ -553,7 +561,7 @@ public final class AutoUpdater {
         } else if (undone == UpdateService.Revert.NOT_OURS) {
             restart = "Heimdall was installed by hand since, and that install is left as it is. ";
         } else if (undone == UpdateService.Revert.BUSY) {
-            revertLater = asked;
+            revertLater.set(asked);
             restart = "An update is being installed right now; the " + asked.version
                     + " restart install is undone once that finishes, unless it replaces it. ";
         } else {
@@ -594,15 +602,17 @@ public final class AutoUpdater {
 
     /** Retries undoing a lost swap's restart install that an install in progress held up. */
     private void retryLostSwapRevert() {
-        Pending lost = revertLater;
+        // Claimed before the revert, so a command-thread afterCheck and the minute tick cannot both
+        // act on it and report twice.
+        Pending lost = revertLater.getAndSet(null);
         if (lost == null) {
             return;
         }
         UpdateService.Revert undone = service.revertInstallIf(lost.stamp);
         if (undone == UpdateService.Revert.BUSY) {
+            revertLater.compareAndSet(null, lost);
             return;
         }
-        revertLater = null;
         String line;
         if (undone == UpdateService.Revert.DONE) {
             autoInstall = 0L;

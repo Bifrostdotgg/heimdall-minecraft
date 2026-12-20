@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,7 +29,7 @@ class InPlaceJarTest {
         Path data = plugins.resolve("Heimdall");
         Path own = plugins.resolve("heimdall.jar");
         Files.write(own, bytes("old"));
-        InPlaceJar.backup(own, data);
+        InPlaceJar.backup(own, data, "3.0.3");
         Files.write(own, bytes("new"));
 
         assertTrue(InPlaceJar.restore(own, own, data));
@@ -69,13 +71,38 @@ class InPlaceJarTest {
         Path own = dir.resolve("heimdall.jar");
         Path data = dir.resolve("data");
         Files.write(own, bytes("old"));
-        InPlaceJar.backup(own, data);
+        InPlaceJar.backup(own, data, "3.0.3");
         Files.delete(own);
         try {
-            InPlaceJar.backup(own, data);
+            InPlaceJar.backup(own, data, "3.0.3");
         } catch (java.io.IOException expected) {
             // the copy has nothing to read
         }
         assertFalse(Files.exists(data.resolve(InPlaceJar.PREVIOUS)));
+    }
+
+    private static void pluginJar(Path jar, String version) throws Exception {
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("plugin.yml"));
+            zip.write(bytes("name: Heimdall\nversion: '" + version + "'\nmain: x.Y\n"));
+            zip.closeEntry();
+        }
+    }
+
+    @Test
+    @DisplayName("a jar on disk that is not the running version is never backed up")
+    void onlyTheRunningVersionIsBackedUp() throws Exception {
+        Path plugins = Files.createDirectories(dir.resolve("plugins"));
+        Path data = plugins.resolve("Heimdall");
+        Path own = plugins.resolve("heimdall.jar");
+        pluginJar(own, "3.0.3");
+        assertTrue(InPlaceJar.backup(own, data, "v3.0.3"));
+        assertTrue(Files.isRegularFile(data.resolve(InPlaceJar.PREVIOUS)));
+
+        // A rolled-back swap left 3.1.0 on disk while 3.0.3 runs.
+        pluginJar(own, "3.1.0");
+        assertFalse(InPlaceJar.backup(own, data, "3.0.3"));
+        assertFalse(Files.exists(data.resolve(InPlaceJar.PREVIOUS)));
+        assertFalse(InPlaceJar.restore(own, own, data), "no backup, so the undo says so");
     }
 }
