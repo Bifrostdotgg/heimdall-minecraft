@@ -2,6 +2,7 @@ package com.heimdall.core.update;
 
 import com.heimdall.core.http.model.PluginRelease;
 import java.io.IOException;
+import java.nio.file.Path;
 
 /**
  * Where a downloaded release jar has to go for this platform to pick it up on the next restart.
@@ -60,4 +61,20 @@ public interface UpdateInstaller {
      *     the failure has a useful sentence; {@link UpdateService#updateNow()} catches either.
      */
     InstallOutcome install(PluginRelease release, UpdateDownloader downloader) throws IOException;
+
+    /**
+     * Undoes {@link #install} for the restart: what was put at {@code target} by an install this
+     * process made is taken away, and whatever it replaced is put back where the platform kept it.
+     *
+     * <p>Only the automatic updater calls this, after a live swap to the installed release failed
+     * and rolled back (departure D94). Without it the next restart would load the core that just
+     * failed to start. Blocking; never on a server thread.
+     *
+     * @return whether the restart will now load what was running before the install; {@code false}
+     *     when this platform cannot tell, which the caller reports to admins
+     * @throws IOException if putting the old jar back failed part-way
+     */
+    default boolean revert(Path target) throws IOException {
+        return false;
+    }
 }

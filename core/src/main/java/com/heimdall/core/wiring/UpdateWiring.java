@@ -13,7 +13,11 @@ import com.heimdall.core.session.PlayerSessionListener;
 import com.heimdall.core.text.Msg;
 import com.heimdall.core.tunnel.TunnelClient;
 import com.heimdall.core.tunnel.TunnelMessageHandler;
+import com.heimdall.core.update.AutoUpdateMode;
+import com.heimdall.core.update.AutoUpdateState;
+import com.heimdall.core.update.AutoUpdater;
 import com.heimdall.core.update.DownloadPolicy;
+import com.heimdall.core.update.FleetControls;
 import com.heimdall.core.update.HotSwap;
 import com.heimdall.core.update.InstallOutcome;
 import com.heimdall.core.update.ReleaseSource;
@@ -23,6 +27,7 @@ import com.heimdall.core.update.UpdateService;
 import com.heimdall.core.update.UpdateSettings;
 import com.heimdall.core.util.Registration;
 import com.heimdall.core.util.Strings;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -91,6 +96,20 @@ public final class UpdateWiring {
             final HeimdallRuntime runtime,
             UpdateInstaller installer,
             HotSwap hotSwap) {
+        return install(logger, currentVersion, runtime, installer, hotSwap, null);
+    }
+
+    /**
+     * {@link #install(HeimdallLogger, String, HeimdallRuntime, UpdateInstaller, HotSwap)}, with the
+     * fleet switches the automatic updater obeys (departure D94); {@code null} for none.
+     */
+    public static Installed install(
+            final HeimdallLogger logger,
+            String currentVersion,
+            final HeimdallRuntime runtime,
+            UpdateInstaller installer,
+            HotSwap hotSwap,
+            Supplier<FleetControls> controls) {
         // Built with whatever installer there is, including null. checkNow(), the periodic tick and
         // the join notice all work with no installer; only updateNow() needs one, and it answers
         // gracefully when there is none.
@@ -104,16 +123,92 @@ public final class UpdateWiring {
                 runtime.executors().scheduler(),
                 hotSwap);
 
+        final AutoUpdater auto = autoUpdater(logger, runtime, service, controls);
+        // Before the first check: an attempt an earlier core made is answered first, so a version
+        // that just failed to start is already on the failed list when the check finds it again.
+        auto.reconcileAtStart();
+        auto.remindAtStart();
+
         List<Registration> handles = new ArrayList<Registration>();
         handles.add(service.startPeriodicChecks(new Supplier<UpdateSettings>() {
             @Override
             public UpdateSettings get() {
                 return settings(runtime);
             }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                auto.afterCheck();
+            }
         }));
+        handles.add(auto.startIdleChecks(runtime.executors().scheduler()));
         handles.add(subscribeToRemoteUpdates(logger, runtime, service));
-        handles.add(notifyAdminsOnJoin(logger, runtime, service));
-        return new Installed(new ServiceAdmin(service), combine(handles), service);
+        handles.add(notifyAdminsOnJoin(logger, runtime, service, auto));
+        return new Installed(new ServiceAdmin(service, auto, runtime), combine(handles), service, auto);
+    }
+
+    /** The automatic updater over {@code service}, reading its mode from {@code bootstrap.yml}. */
+    static AutoUpdater autoUpdater(
+            final HeimdallLogger logger,
+            final HeimdallRuntime runtime,
+            UpdateService service,
+            Supplier<FleetControls> controls) {
+        return AutoUpdater.builder()
+                .logger(logger)
+                .service(service)
+                .state(new AutoUpdateState(logger,
+                        runtime.platform().dataDirectory().resolve(AutoUpdateState.FILE)))
+                .mode(new Supplier<AutoUpdateMode>() {
+                    @Override
+                    public AutoUpdateMode get() {
+                        return mode(runtime);
+                    }
+                })
+                .controls(controls)
+                .nobodyOnline(() -> runtime.platform().players().onlinePlayers().isEmpty())
+                .io(runtime.executors().io())
+                .admins(new AutoUpdater.Admins() {
+                    @Override
+                    public void tell(String line) {
+                        tellAdmins(logger, runtime, line);
+                    }
+                })
+                .commandLabel(new Supplier<String>() {
+                    @Override
+                    public String get() {
+                        return runtime.commandLabel();
+                    }
+                })
+                .build();
+    }
+
+    /** The mode in {@code bootstrap.yml} now. An unreadable value installs nothing. */
+    static AutoUpdateMode mode(HeimdallRuntime runtime) {
+        return AutoUpdateMode.parse(runtime.bootstrap().updatesAuto(), AutoUpdateMode.OFF);
+    }
+
+    /**
+     * Tells the console and every online admin. Never throws: the online list can refuse to be
+     * read, and a permission plugin can throw for a player who just left.
+     */
+    static void tellAdmins(HeimdallLogger logger, HeimdallRuntime runtime, String line) {
+        logger.info(line);
+        java.util.Collection<PlayerHandle> online;
+        try {
+            online = runtime.platform().players().onlinePlayers();
+        } catch (RuntimeException unavailable) {
+            logger.debug(() -> "could not list online admins: " + unavailable);
+            return;
+        }
+        for (PlayerHandle player : online) {
+            try {
+                if (player.hasPermission(AdminCommand.PERMISSION)) {
+                    player.sendMessage(Msg.legacy("§e[Heimdall] §7" + line));
+                }
+            } catch (RuntimeException gone) {
+                logger.debug(() -> "could not tell " + player.name() + ": " + gone);
+            }
+        }
     }
 
     /**
@@ -154,17 +249,29 @@ public final class UpdateWiring {
      * (departure D52) — so the permission lookup and the send cannot cost a tick.
      */
     private static Registration notifyAdminsOnJoin(
-            final HeimdallLogger logger, final HeimdallRuntime runtime, final UpdateService service) {
+            final HeimdallLogger logger,
+            final HeimdallRuntime runtime,
+            final UpdateService service,
+            final AutoUpdater auto) {
         return runtime.playerSessions().onJoin(new PlayerSessionListener() {
             @Override
             public void onPlayerSession(PlayerHandle player, long timestampMs) {
-                String notice = service.joinNotice(settings(runtime));
-                if (notice == null) {
-                    return;
-                }
                 try {
-                    if (player.hasPermission(AdminCommand.PERMISSION)) {
+                    if (!player.hasPermission(AdminCommand.PERMISSION)) {
+                        return;
+                    }
+                    UpdateSettings current = settings(runtime);
+                    String notice = service.joinNotice(current);
+                    // Asked only for admins, because the weekly reminder is spent by asking. An
+                    // operator who switched join notices off gets no reminder either, but still
+                    // hears that an automatic swap failed: that one needs a person.
+                    String extra = current.notifyAdmins()
+                            ? auto.joinNotice(notice != null) : auto.standingNotice();
+                    if (notice != null) {
                         player.sendMessage(Msg.legacy("§e[Heimdall] §7" + notice));
+                    }
+                    if (extra != null) {
+                        player.sendMessage(Msg.legacy("§e[Heimdall] §7" + extra));
                     }
                 } catch (RuntimeException unavailable) {
                     // A permission plugin that throws for a player who has since left, most likely.
@@ -211,11 +318,19 @@ public final class UpdateWiring {
         private final UpdateAdmin admin;
         private final Registration periodicChecks;
         private final UpdateService service;
+        private final AutoUpdater auto;
 
-        private Installed(UpdateAdmin admin, Registration periodicChecks, UpdateService service) {
+        private Installed(
+                UpdateAdmin admin, Registration periodicChecks, UpdateService service, AutoUpdater auto) {
             this.admin = admin;
             this.periodicChecks = periodicChecks;
             this.service = service;
+            this.auto = auto;
+        }
+
+        /** The automatic updater; for tests in this package. */
+        AutoUpdater auto() {
+            return auto;
         }
 
         /** The service behind {@link #admin()}; for tests in this package. */
@@ -355,10 +470,50 @@ public final class UpdateWiring {
     static final class ServiceAdmin implements UpdateAdmin {
 
         private final UpdateService service;
-
+        private final AutoUpdater auto;
+        private final HeimdallRuntime runtime;
 
         ServiceAdmin(UpdateService service) {
+            this(service, null, null);
+        }
+
+        ServiceAdmin(UpdateService service, AutoUpdater auto, HeimdallRuntime runtime) {
             this.service = service;
+            this.auto = auto;
+            this.runtime = runtime;
+        }
+
+        @Override
+        public AutoUpdateMode autoUpdateMode() {
+            return auto == null ? AutoUpdateMode.UNSET : auto.mode();
+        }
+
+        @Override
+        public void setAutoUpdateMode(AutoUpdateMode mode) throws IOException {
+            if (runtime == null || mode == null) {
+                throw new IOException("this build cannot store an automatic update mode");
+            }
+            runtime.persist(runtime.bootstrap().toBuilder().updatesAuto(mode.wireName()).build());
+        }
+
+        @Override
+        public void runAutoUpdateNow() {
+            if (auto == null) {
+                return;
+            }
+            // A mode just switched on acts on a release published now, not at the next tick.
+            service.checkNowFresh();
+            auto.afterCheck();
+        }
+
+        @Override
+        public List<String> autoUpdateStatus() {
+            return auto == null ? Collections.<String>emptyList() : auto.status();
+        }
+
+        @Override
+        public String autoUpdateReminder() {
+            return auto == null ? null : auto.reminder();
         }
 
         @Override

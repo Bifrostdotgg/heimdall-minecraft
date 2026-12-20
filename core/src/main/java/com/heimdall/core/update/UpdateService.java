@@ -70,6 +70,7 @@ public final class UpdateService {
 
     private volatile Published published = Published.NOTHING;
     private volatile Registration periodic = Registration.NONE;
+    private volatile String installedForRestart = "";
     private boolean started;
 
     public UpdateService(
@@ -261,19 +262,71 @@ public final class UpdateService {
         if (!current.available) {
             return InstallOutcome.upToDate("Heimdall " + currentVersion + " is already the latest version.");
         }
+        return install(current.release);
+    }
+
+    /**
+     * Installs {@code release} for the next restart and offers its live swap, exactly as
+     * {@link #updateNow()} does after its own check, without checking again.
+     *
+     * <p>For the automatic updater (departure D94), which acts on the release the periodic check
+     * just published and has already applied its own rules to it. It must not re-check: the bot's
+     * answer could change between the rules and the install, and the rules would then have vetted a
+     * different release from the one installed.
+     *
+     * <p><strong>Blocking</strong>; never throws.
+     */
+    public InstallOutcome install(PluginRelease release) {
+        if (release == null || Strings.isBlank(release.version())) {
+            return InstallOutcome.failed("There is no release to install.");
+        }
         if (installer == null || downloader == null) {
             return InstallOutcome.failed("This platform cannot install updates automatically.");
         }
-        String version = Versions.normalize(current.release.version());
+        String version = Versions.normalize(release.version());
         try {
-            InstallOutcome outcome = installer.install(current.release, downloader);
+            InstallOutcome outcome = installer.install(release, downloader);
             if (outcome == null) {
                 return InstallOutcome.failed("The installer reported nothing for " + version + ".");
             }
-            return offerLiveSwap(current.release, version, outcome);
+            if (outcome.installed()) {
+                installedForRestart = version;
+            }
+            return offerLiveSwap(release, version, outcome);
         } catch (Exception failed) {
             logger.warn("could not install " + version + ": " + rootMessage(failed));
             return InstallOutcome.failed("Update failed: " + rootMessage(failed));
+        }
+    }
+
+    /**
+     * The version this process installed for the next restart, or {@code ""}.
+     *
+     * <p>A property of this core only: a live swap to it starts a core for which it is simply the
+     * running version, and a restart applies it.
+     */
+    public String installedForRestart() {
+        return installedForRestart;
+    }
+
+    /**
+     * Undoes this process's restart install at {@code target}; see {@link UpdateInstaller#revert}.
+     *
+     * @return whether the next restart loads the version that was running before; never throws
+     */
+    public boolean revertInstall(java.nio.file.Path target) {
+        if (installer == null || target == null) {
+            return false;
+        }
+        try {
+            boolean reverted = installer.revert(target);
+            if (reverted) {
+                installedForRestart = "";
+            }
+            return reverted;
+        } catch (Exception failed) {
+            logger.warn("could not undo the install at " + target + ": " + rootMessage(failed));
+            return false;
         }
     }
 
@@ -328,6 +381,17 @@ public final class UpdateService {
      *     already shutting down
      */
     public synchronized Registration startPeriodicChecks(final Supplier<UpdateSettings> settings) {
+        return startPeriodicChecks(settings, null);
+    }
+
+    /**
+     * {@link #startPeriodicChecks(Supplier)}, running {@code afterCheck} after every tick whose check
+     * ran, successful or not. The automatic updater's hook (departure D94); it reads what the check
+     * published rather than being handed it, so a failed check leaves it acting on the last answer,
+     * which is the same rule as everything else here.
+     */
+    public synchronized Registration startPeriodicChecks(
+            final Supplier<UpdateSettings> settings, final Runnable afterCheck) {
         if (settings == null) {
             throw new IllegalArgumentException("a settings supplier is required");
         }
@@ -337,7 +401,7 @@ public final class UpdateService {
         long intervalMs = Math.max(1L, currentInterval(settings));
         try {
             final ScheduledFuture<?> handle = scheduler.scheduleAtFixedRate(
-                    guard(tick(settings)), 0L, intervalMs, TimeUnit.MILLISECONDS);
+                    guard(tick(settings, afterCheck)), 0L, intervalMs, TimeUnit.MILLISECONDS);
             started = true;
             periodic = Registration.once(new Runnable() {
                 @Override
@@ -365,7 +429,14 @@ public final class UpdateService {
         if (settings == null || !settings.notifyAdmins()) {
             return null;
         }
+        String installed = installedForRestart;
         Published current = published;
+        if (!installed.isEmpty()
+                && (current.release == null
+                        || !Versions.isNewer(current.release.version(), installed))) {
+            return "Heimdall " + installed + " is installed and loads on the next restart (running "
+                    + currentVersion + ").";
+        }
         if (!current.checked || !current.available || current.release == null) {
             return null;
         }
@@ -401,7 +472,7 @@ public final class UpdateService {
         return UpdateSettings.defaults().checkIntervalMs();
     }
 
-    private Runnable tick(final Supplier<UpdateSettings> settings) {
+    private Runnable tick(final Supplier<UpdateSettings> settings, final Runnable afterCheck) {
         return new Runnable() {
             @Override
             public void run() {
@@ -411,6 +482,9 @@ public final class UpdateService {
                     return;
                 }
                 checkNow();
+                if (afterCheck != null) {
+                    afterCheck.run();
+                }
             }
         };
     }

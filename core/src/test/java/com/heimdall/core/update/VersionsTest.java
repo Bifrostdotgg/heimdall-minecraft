@@ -148,4 +148,22 @@ class VersionsTest {
             assertEquals("0", Versions.normalize("v"));
         }
     }
+
+    @Nested
+    @DisplayName("isPreRelease")
+    class PreRelease {
+
+        @Test
+        @DisplayName("rc, beta and unreadable strings are pre-releases; plain and build-tagged releases are not")
+        void preReleases() {
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.0-rc.1"));
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("v3.0.0-rc.6-folia-experimental"));
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("3.1.0-beta"));
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease(""), "nothing says it is stable");
+            org.junit.jupiter.api.Assertions.assertTrue(Versions.isPreRelease("latest"));
+            org.junit.jupiter.api.Assertions.assertFalse(Versions.isPreRelease("3.1.0"));
+            org.junit.jupiter.api.Assertions.assertFalse(Versions.isPreRelease("v3.1.0"));
+            org.junit.jupiter.api.Assertions.assertFalse(Versions.isPreRelease("3.1.0+abc123"));
+        }
+    }
 }

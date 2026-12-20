@@ -74,6 +74,8 @@ public final class BootstrapStore {
     private static final String KEY_UPDATES_NOTIFY = "updatesNotifyAdmins";
     private static final String KEY_UPDATES_INTERVAL = "updatesCheckIntervalHours";
     private static final String KEY_UPDATES_RELEASE_REPO = "updatesReleaseRepo";
+    private static final String KEY_UPDATES_AUTO = "updatesAuto";
+    private static final String KEY_ANNOUNCEMENTS = "announcementsEnabled";
     private static final String KEY_DISABLED_MODULES = "disabledModules";
 
     /**
@@ -127,7 +129,8 @@ public final class BootstrapStore {
     private static final Set<String> KNOWN_KEYS = new HashSet<String>(Arrays.asList(
             KEY_ENDPOINT, KEY_TOKEN_ID, KEY_TOKEN, KEY_SERVER_ID, KEY_ROLE, KEY_IDENTITY_CHECK,
             KEY_DEBUG, KEY_TIMEOUT_MS, KEY_RETRIES, KEY_RETRY_DELAY_MS,
-            KEY_UPDATES_CHECK, KEY_UPDATES_NOTIFY, KEY_UPDATES_INTERVAL, KEY_DISABLED_MODULES,
+            KEY_UPDATES_CHECK, KEY_UPDATES_NOTIFY, KEY_UPDATES_INTERVAL, KEY_UPDATES_RELEASE_REPO,
+            KEY_UPDATES_AUTO, KEY_ANNOUNCEMENTS, KEY_DISABLED_MODULES,
             KEY_INSTANCE_FINGERPRINT, KEY_LEARNED_ROLE, KEY_GUILD_ID_CACHE, LEGACY_KEY_GUILD_ID));
 
     private final HeimdallLogger logger;
@@ -206,6 +209,13 @@ public final class BootstrapStore {
                         asLong(value, BootstrapConfig.DEFAULT_UPDATE_INTERVAL_HOURS));
             } else if (KEY_UPDATES_RELEASE_REPO.equals(key)) {
                 builder.updatesReleaseRepo(asString(value));
+            } else if (KEY_UPDATES_AUTO.equals(key)) {
+                // YAML 1.1 reads a bare `off` as false. Taken back to the word it was, since a
+                // boolean here can only ever have been someone typing the mode name.
+                builder.updatesAuto(value instanceof Boolean
+                        ? (((Boolean) value).booleanValue() ? "" : "off") : asString(value));
+            } else if (KEY_ANNOUNCEMENTS.equals(key)) {
+                builder.announcementsEnabled(asBooleanOr(value, true));
             } else if (KEY_DISABLED_MODULES.equals(key)) {
                 builder.disabledModules(asString(value));
             } else if (KEY_INSTANCE_FINGERPRINT.equals(key)) {
@@ -267,6 +277,10 @@ public final class BootstrapStore {
         if (!config.usesOfficialReleaseRepo()) {
             document.put(KEY_UPDATES_RELEASE_REPO, config.updatesReleaseRepo());
         }
+        // Written always, blank included, so an operator reading the file finds the setting
+        // /hd autoupdate changes. Blank means "never chosen" and keeps the opt-in reminder on.
+        document.put(KEY_UPDATES_AUTO, config.updatesAuto());
+        document.put(KEY_ANNOUNCEMENTS, Boolean.valueOf(config.announcementsEnabled()));
         document.put(KEY_DISABLED_MODULES, config.disabledModules());
         // The last known keys are the appendix the plugin maintains for itself: which instance
         // these credentials were bound to, any role learned from the bot, and the guild the token

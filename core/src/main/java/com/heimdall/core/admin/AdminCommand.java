@@ -125,6 +125,7 @@ public final class AdminCommand {
                 new CaseSubcommand(),
                 new UpdateSubcommands.Version(),
                 new UpdateSubcommands.Update(),
+                new UpdateSubcommands.AutoUpdate(),
                 new UpdateSubcommands.Swap(),
                 new RuntimeSubcommands.Debug());
     }

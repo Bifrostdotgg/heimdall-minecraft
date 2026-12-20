@@ -1,6 +1,10 @@
 package com.heimdall.core.admin;
 
+import com.heimdall.core.update.AutoUpdateMode;
 import com.heimdall.core.update.InstallOutcome;
+import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * The self-updater's operator surface: {@code /hd version} and {@code /hd update}.
@@ -89,4 +93,34 @@ public interface UpdateAdmin {
 
     /** The newest published version, or {@code ""} before a successful check. */
     String latestVersion();
+
+    // ── Automatic updates (departure D94). Defaults are "this build has none". ──
+
+    /** The automatic update mode in force. */
+    default AutoUpdateMode autoUpdateMode() {
+        return AutoUpdateMode.UNSET;
+    }
+
+    /**
+     * Stores {@code mode} in {@code bootstrap.yml}; it applies from the next check.
+     *
+     * @throws IOException if it could not be written, in which case nothing changed
+     */
+    default void setAutoUpdateMode(AutoUpdateMode mode) throws IOException {
+        throw new IOException("this build has no automatic updater");
+    }
+
+    /** Checks now and lets the automatic updater act on the answer. Blocking. */
+    default void runAutoUpdateNow() {
+    }
+
+    /** What {@code /hd autoupdate} prints, one line each. */
+    default List<String> autoUpdateStatus() {
+        return Collections.emptyList();
+    }
+
+    /** The opt-in reminder for a server that has not chosen, or {@code null}. */
+    default String autoUpdateReminder() {
+        return null;
+    }
 }
