@@ -184,7 +184,9 @@ class UpdateServiceTest {
             InstallOutcome outcome = service.updateNow();
 
             assertEquals(1, installer.calls.get());
-            assertSame(installer.outcome, outcome);
+            assertSame(installer.outcome.message(), outcome.message());
+            assertSame(installer.outcome.target(), outcome.target());
+            assertEquals(1L, outcome.stamp(), "stamped as this process's first restart install");
             assertTrue(outcome.installed());
             assertEquals("3.1.0", installer.installedVersion);
         }
@@ -387,7 +389,9 @@ class UpdateServiceTest {
 
             InstallOutcome outcome = service.updateNow();
 
-            assertSame(installer.outcome, outcome);
+            assertSame(installer.outcome.message(), outcome.message());
+            assertSame(installer.outcome.target(), outcome.target());
+            assertEquals(1L, outcome.stamp(), "stamped as this process's first restart install");
             assertNull(outcome.pendingSwap());
         }
     }

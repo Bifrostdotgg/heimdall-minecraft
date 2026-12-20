@@ -51,9 +51,10 @@ public final class InstallOutcome {
     private final HotSwap.Staged pendingSwap;
     private final boolean swapRefused;
     private final boolean manual;
+    private final long stamp;
 
     private InstallOutcome(boolean installed, String message, Path target) {
-        this(installed, message, target, null, false, false);
+        this(installed, message, target, null, false, false, 0L);
     }
 
     private InstallOutcome(
@@ -62,29 +63,46 @@ public final class InstallOutcome {
             Path target,
             HotSwap.Staged pendingSwap,
             boolean swapRefused,
-            boolean manual) {
+            boolean manual,
+            long stamp) {
         this.installed = installed;
         this.message = message == null ? "" : message;
         this.target = target;
         this.pendingSwap = pendingSwap;
         this.swapRefused = swapRefused;
         this.manual = manual;
+        this.stamp = stamp;
     }
 
     /** This outcome with a different message, keeping everything else. */
     public InstallOutcome withMessage(String replacement) {
-        return new InstallOutcome(installed, replacement, target, pendingSwap, swapRefused, manual);
+        return new InstallOutcome(
+                installed, replacement, target, pendingSwap, swapRefused, manual, stamp);
     }
 
     /** This outcome carrying a live swap to start once it has been reported. */
     public InstallOutcome withPendingSwap(HotSwap.Staged staged, String replacement) {
-        return new InstallOutcome(installed, replacement, target, staged, swapRefused, manual);
+        return new InstallOutcome(
+                installed, replacement, target, staged, swapRefused, manual, stamp);
     }
 
     /**
      * Whether the jar landed somewhere the next restart will not load it from, so an operator has
      * to move it (the Windows proxy fallback). {@link #message()} says where it is.
      */
+    /**
+     * Which restart install this outcome made, as {@link UpdateService#installCount()} stood right
+     * after it, or 0 when it changed nothing for the restart (a failure, or a manual step).
+     */
+    public long stamp() {
+        return stamp;
+    }
+
+    /** This outcome, carrying {@code value} as its {@link #stamp()}. */
+    InstallOutcome stamped(long value) {
+        return new InstallOutcome(installed, message, target, pendingSwap, swapRefused, manual, value);
+    }
+
     public boolean needsManualStep() {
         return manual;
     }
@@ -115,11 +133,11 @@ public final class InstallOutcome {
         }
         if (accepted) {
             return new InstallOutcome(installed, message + " Swapping it in now; logins pause for "
-                    + "a few seconds.", target, null, false, manual);
+                    + "a few seconds.", target, null, false, manual, stamp);
         }
         return new InstallOutcome(installed, message + " The live swap could not start (another "
                 + "swap is running, or the server is stopping), so it applies on the next restart.",
-                target, null, true, manual);
+                target, null, true, manual, stamp);
     }
 
     /** Whether a live swap was requested and refused, so the update applies on restart only. */
@@ -144,7 +162,7 @@ public final class InstallOutcome {
      * @param message where it is and what to do with it
      */
     public static InstallOutcome manual(Path target, String message) {
-        return new InstallOutcome(true, message, target, null, false, true);
+        return new InstallOutcome(true, message, target, null, false, true, 0L);
     }
 
     /** Nothing newer than what is running, so nothing was downloaded. */
