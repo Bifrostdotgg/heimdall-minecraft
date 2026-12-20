@@ -153,4 +153,19 @@ class VelocityUpdateInstallerTest {
         assertArrayEquals(JAR, Files.readAllBytes(outcome.target()));
         assertTrue(logger.logged(LogLevel.WARN, "falling back"), logger.records().toString());
     }
+
+    @Test
+    @DisplayName("a later install, even a refused one, keeps the backup of the running jar")
+    void backupStaysTheRunningJar() throws Exception {
+        UpdateDownloader downloader = new UpdateDownloader(logger, JarServer.loopbackPolicy());
+        installer.install(release(server.url("/heimdall.jar"), JarServer.sha256(JAR)), downloader);
+        assertArrayEquals(JAR, Files.readAllBytes(ownJar));
+
+        String wrong = JarServer.sha256("something else".getBytes(StandardCharsets.UTF_8));
+        assertThrows(DownloadRefusedException.class, () -> installer.install(
+                release(server.url("/heimdall.jar"), wrong), downloader));
+
+        assertTrue(installer.revert(ownJar));
+        assertArrayEquals(OLD, Files.readAllBytes(ownJar), "the undo restores what is running");
+    }
 }

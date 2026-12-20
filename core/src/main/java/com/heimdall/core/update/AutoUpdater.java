@@ -124,6 +124,12 @@ public final class AutoUpdater {
     /** A lost swap whose restart install could not be undone yet because an install was running. */
     private volatile Pending revertLater;
 
+    /**
+     * A held swap set aside because the mode stopped swapping live, offered again if the mode goes
+     * back to swapping live while its install is still the current one. Under pendingLock.
+     */
+    private Pending parked;
+
     /** The version {@link #refusal} last explained, so the reason is logged once, not per tick. */
     private volatile String lastRefused = "";
 
@@ -267,6 +273,10 @@ public final class AutoUpdater {
                 return;
             }
             final PluginRelease vetted = release;
+            if (service.installing()) {
+                // An admin's /hd update is running; this check comes round again.
+                return;
+            }
             if (!installing.compareAndSet(false, true)) {
                 return;
             }
@@ -333,6 +343,10 @@ public final class AutoUpdater {
             return;
         }
         InstallOutcome outcome = service.install(release);
+        if (!outcome.installed() && UpdateService.BUSY_MESSAGE.equals(outcome.message())) {
+            // Lost the race with an admin's /hd update; nothing failed, the next check retries.
+            return;
+        }
         if (!outcome.installed()) {
             logger.warn("the automatic update to " + version + " failed: " + outcome.message());
             if (!version.equals(lastRefused)) {
@@ -353,6 +367,8 @@ public final class AutoUpdater {
         }
         autoInstall = outcome.stamp();
         HotSwap.Staged staged = outcome.pendingSwap();
+        // Read again: the mode may have changed during the download.
+        current = mode.get();
         if (current.swapsLive() && staged != null) {
             synchronized (pendingLock) {
                 pending = new Pending(version, outcome.target(), staged, outcome.stamp());
@@ -399,6 +415,16 @@ public final class AutoUpdater {
             }
             return false;
         }
+        try {
+            // Every minute, not only after the 12 hour check: a restart in between would load the
+            // core that would not start.
+            retryLostSwapRevert();
+        } catch (RuntimeException broken) {
+            logger.error("could not undo the lost automatic swap's install", broken);
+        }
+        if (held == null) {
+            held = unpark();
+        }
         if (held == null) {
             return false;
         }
@@ -408,6 +434,9 @@ public final class AutoUpdater {
                 // The mode no longer swaps live: give the install back to the restart path, where
                 // a later block still withdraws it and a newer release can still be installed.
                 drop(held);
+                synchronized (pendingLock) {
+                    parked = held;
+                }
                 logger.info("Heimdall " + held.version + " is no longer swapped in live (the "
                         + "automatic update mode changed); it loads on the next restart");
                 return false;
@@ -538,6 +567,31 @@ public final class AutoUpdater {
         admins.tell(line);
     }
 
+    /** Puts a parked swap back on hold when the mode swaps live again, or forgets a stale one. */
+    private Pending unpark() {
+        if (!mode.get().swapsLive()) {
+            return null;
+        }
+        Pending back;
+        synchronized (pendingLock) {
+            back = parked;
+            parked = null;
+            if (back == null || pending != null || requested != null) {
+                return null;
+            }
+        }
+        if (service.installCount() != back.stamp) {
+            return null;
+        }
+        synchronized (pendingLock) {
+            if (pending != null || requested != null) {
+                return null;
+            }
+            pending = back;
+        }
+        return back;
+    }
+
     /** Retries undoing a lost swap's restart install that an install in progress held up. */
     private void retryLostSwapRevert() {
         Pending lost = revertLater;
@@ -549,14 +603,20 @@ public final class AutoUpdater {
             return;
         }
         revertLater = null;
+        String line;
         if (undone == UpdateService.Revert.DONE) {
             autoInstall = 0L;
-            admins.tell("The " + lost.version + " restart install that would not load is undone now, "
-                    + "so a restart keeps " + service.currentVersion() + ".");
+            line = "The " + lost.version + " restart install that would not load is undone now, so "
+                    + "a restart keeps " + service.currentVersion() + ".";
         } else if (undone == UpdateService.Revert.FAILED) {
-            admins.tell("The " + lost.version + " restart install that would not load could not be "
-                    + "undone. Check plugins/ before restarting.");
+            line = "The " + lost.version + " restart install that would not load could not be "
+                    + "undone. Check plugins/ before restarting.";
+        } else {
+            line = "The " + lost.version + " restart install that would not load was replaced by "
+                    + "Heimdall installed by hand.";
         }
+        standingNotice = line;
+        admins.tell(line);
     }
 
     /** Undoes a restart install of a version the fleet has since withdrawn. Reports once. */

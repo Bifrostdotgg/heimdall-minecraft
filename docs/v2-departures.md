@@ -3066,7 +3066,10 @@ replaced gets the data-folder download reported as needing a manual move, never 
 it is not swapped live. A version blocked after the updater installed it for the restart has that
 install undone, unless an admin has run `/hd update` since. Each install carries a stamp from
 `UpdateService.installCount()`, and the updater only undoes or swaps in an install whose stamp is
-still current, so a manual install also drops a held automatic swap.
+still current, so a manual install also drops a held automatic swap. One install runs at a time.
+A mode change away from live swapping sets a held swap aside for the restart; it is offered again
+if the mode goes back while its install is still current. The proxy installers back up the
+running jar only until they first replace it, so the backup is always what is running.
 
 The feed (`com.heimdall.core.feed`) is fetched unauthenticated from
 `https://api.bifrost.gg/plugin/feed` at start and every six hours with jitter, with
