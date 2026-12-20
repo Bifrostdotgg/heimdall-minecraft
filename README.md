@@ -426,7 +426,8 @@ release that publishes a checksum, and waits 24 hours after a release is publish
 lift the wait for a security fix). A live swap that fails is not retried: the server goes on running
 the old version, the install for the next restart is undone (the proxies keep the previous jar as
 `backup/previous.jar` in the plugin folder), admins are told, and that version is skipped from then on.
-Each server in a network updates on its own schedule; mixed versions work.
+Each server in a network updates on its own schedule; mixed versions work. Automatic updates run
+after the periodic check, so they need `updatesCheckEnabled: true` (the default).
 
 ### Announcements from Bifrost
 

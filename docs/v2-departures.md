@@ -3054,16 +3054,23 @@ swaps at once, for proxies. `AutoUpdater` runs after each periodic check and ref
 pre-release (decided from the version string, so it holds while the bot serves release
 candidates), a release without a checksum, one that already failed here, and anything younger than
 24 hours. Before a live swap it writes `auto-update.properties`; the next core reconciles that
-record at start, because the core that asked for the swap is the one replaced. A failed swap is
+record at start, because the core that asked for the swap is the one replaced. The new core counts
+it a success only once its enable has finished (`confirmStarted()`, the last step of each platform
+bootstrap), so a core that throws late in its start is rolled back by the shell and the old core
+finds the record. A swap the shell accepted but that has not replaced the core after three minutes
+(the shell refused the new core at load) counts as failed too. A failed swap is
 recorded, the restart install is undone (`UpdateInstaller.revert`; the proxies back the running jar
 up as `backup/previous.jar` before overwriting it) and admins are told. Unset, `/hd version`, `/hd update`
-and a weekly join reminder mention the command.
+and a weekly join reminder mention the command. A Windows proxy whose running jar cannot be
+replaced gets the data-folder download reported as needing a manual move, never as installed, and
+it is not swapped live. A version blocked after its restart install has that install undone.
 
 The feed (`com.heimdall.core.feed`) is fetched unauthenticated from
 `https://api.bifrost.gg/plugin/feed` at start and every six hours with jitter, with
-`If-None-Match`, a 10 s timeout and a 64 KiB cap. It is an envelope around a payload signed with
+`If-None-Match`, 10 s connect and read timeouts, 30 s for the whole body, and a 64 KiB cap. It is an envelope around a payload signed with
 ECDSA P-256 / SHA-256 (Java 8 has no Ed25519), verified against `FeedKeys`, compiled in: control of
-the hosting or the DNS is not enough to message the fleet. A serial that only goes up stops a
+the hosting or the DNS is not enough to message the fleet. `FeedKeysReleaseTest` fails a
+non-SNAPSHOT build with no key, so no release ships without the brake. A serial that only goes up stops a
 replay of an older signed feed. It carries only announcements (plain text, rendered with
 `Component.text`, links shown as text and only for heimdall.gg, bifrost.gg and
 github.com/Bifrostdotgg) and four switches the updater reads as `FleetControls`: `paused`,
