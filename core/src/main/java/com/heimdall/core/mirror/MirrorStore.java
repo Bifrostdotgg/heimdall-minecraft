@@ -135,7 +135,7 @@ public final class MirrorStore<T> implements AutoCloseable {
             return null;
         }
         if (policy.now() > effectiveExpiry(entry)) {
-            if (entries.remove(key, entry)) {
+            if (entries.remove(key, entry) && entry.synced()) {
                 expiredOut();
             }
             file.markDirty();
@@ -417,14 +417,18 @@ public final class MirrorStore<T> implements AutoCloseable {
     public int sweepExpired() {
         long now = policy.now();
         int removed = 0;
+        boolean syncedGone = false;
         for (Map.Entry<String, MirrorEntry<T>> entry : entries.entrySet()) {
             if (now > effectiveExpiry(entry.getValue())
                     && entries.remove(entry.getKey(), entry.getValue())) {
                 removed++;
+                syncedGone |= entry.getValue().synced();
             }
         }
-        if (removed > 0) {
+        if (syncedGone) {
             expiredOut();
+        }
+        if (removed > 0) {
             file.markDirty();
             logger.debug("Swept " + removed + " expired mirror entries from " + file.name());
         }
@@ -504,7 +508,9 @@ public final class MirrorStore<T> implements AutoCloseable {
     }
 
     /**
-     * An entry just ran out on its timer, so the ETag no longer describes what is held.
+     * An entry the last full sync carried just ran out on its timer, so the ETag no longer
+     * describes what is held. One only a {@link #record} saw was never in the tag's set, so its
+     * expiry leaves the tag as true as it was.
      *
      * <p>The tag means "the mirror holds exactly what the bot last sent". Once an entry has
      * expired out that is false, but the bot would keep answering 304 to it, and the missing entry
@@ -557,7 +563,7 @@ public final class MirrorStore<T> implements AutoCloseable {
             // would run out on its timer. One full pull marks them.
             lastEtag = null;
             logger.info("Discarding the stored ETag for " + file.name()
-                    + " once, so the next poll refetches in full and marks what it covers");
+                    + ": no entry is marked as carried by a sync, so the next poll refetches in full");
         }
         if (dropped > 0) {
             lastEtag = null;

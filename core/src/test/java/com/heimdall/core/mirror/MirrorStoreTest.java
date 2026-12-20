@@ -571,6 +571,24 @@ class MirrorStoreTest {
         }
 
         @Test
+        @DisplayName("a record-only entry expiring keeps the ETag: the tag never named it")
+        void recordOnlyExpiryKeepsTheEtag(@TempDir Path dir) {
+            MirrorStore<String> mirror = open(dir, 24);
+            mirror.reconcile(authoritative(UUID));
+            mirror.setLastEtag("\"etag-1\"");
+            mirror.record(UUID2, USER);
+
+            clock.advanceMinutes(30);
+            mirror.confirmUnchanged();
+            clock.advanceMinutes(40);
+
+            assertNull(mirror.get(UUID2), "its own window ran out");
+            assertEquals(USER, mirror.get(UUID), "the synced one was renewed");
+            assertEquals("\"etag-1\"", mirror.lastEtag(),
+                    "and conditional polling carries on, rather than a full pull per login");
+        }
+
+        @Test
         @DisplayName("the periodic sweep drops the ETag too")
         void sweepDropsTheEtag(@TempDir Path dir) {
             MirrorStore<String> mirror = open(dir, 24);

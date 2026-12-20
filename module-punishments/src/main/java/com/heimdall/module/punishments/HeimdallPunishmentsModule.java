@@ -1220,11 +1220,10 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             source.sendMessage(Msg.legacy("§eNo active IP ban on " + label + " in this server's ban list."));
             return;
         }
-        // Naming the account the ban was issued on tells the moderator which account shares this
-        // address, which is what /dupeip answers and its node gates. Without that node the reply
-        // names the address only. The public announcement names the banned account as /unban's
-        // does, and nothing about the alt.
-        boolean mayLink = source.hasPermission(PunishmentPermissions.nodeFor("dupeip"));
+        // The reply and the announcement name the account the ban was issued on, as /unban's do.
+        // That tells the moderator which account the alt shares an address with, which is what
+        // lifting the ban means: hiding it in the reply while the announcement says it would not
+        // keep it from anyone.
         // One revoke per banned account: the announcement and the completion index are both per
         // player, and an address can carry IP bans issued on two different accounts.
         Map<String, List<ActivePunishment>> byAccount = new java.util.LinkedHashMap<String, List<ActivePunishment>>();
@@ -1241,10 +1240,11 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         for (Map.Entry<String, List<ActivePunishment>> group : byAccount.entrySet()) {
             ActivePunishment first = group.getValue().get(0);
             String bannedUuid = group.getKey().isEmpty() ? null : group.getKey();
+            // A ban held by address alone has no account name, and an announcement with no name
+            // is dropped altogether, so it falls back to the address the moderator gave.
             String bannedName = first.targetName == null || first.targetName.isEmpty()
-                    ? null : first.targetName;
-            String toldAs = mayLink && bannedName != null ? bannedName : label;
-            revokeMatches(ctx, source, "unban", bannedUuid, bannedName, toldAs, reason, silentFlag,
+                    ? label : first.targetName;
+            revokeMatches(ctx, source, "unban", bannedUuid, bannedName, reason, silentFlag,
                     publicFlag, group.getValue());
         }
     }
@@ -1260,6 +1260,9 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
      * becomes a DNS lookup.
      */
     static String addressLiteral(String target) {
+        // A dotted part must be a real dotted quad before InetAddress sees it: one it cannot parse
+        // as a literal (999.1.1.1) falls through to the resolver, a DNS lookup on whatever thread
+        // ran the command.
         if (target == null) return null;
         String text = target.trim();
         if (text.startsWith("[")) {
@@ -1269,6 +1272,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         } else if (text.indexOf(':') == text.lastIndexOf(':') && text.indexOf(':') > 0
                 && text.indexOf('.') > 0) {
             // One colon after a dotted address is a port.
+            if (!text.substring(text.indexOf(':') + 1).matches("\\d{1,5}")) return null;
             text = text.substring(0, text.indexOf(':'));
         }
         if (text.isEmpty() || (text.indexOf('.') < 0 && text.indexOf(':') < 0)) return null;
@@ -1277,12 +1281,24 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
             boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
             if (!hex && c != '.' && c != ':') return null;
         }
-        if (text.indexOf(':') < 0 && !text.matches("\\d{1,3}(\\.\\d{1,3}){3}")) return null;
+        if (text.indexOf(':') < 0 && !isDottedQuad(text)) return null;
+        if (text.indexOf(':') >= 0 && text.indexOf('.') >= 0
+                && !isDottedQuad(text.substring(text.lastIndexOf(':') + 1))) return null;
         try {
             return java.net.InetAddress.getByName(text).getHostAddress();
         } catch (java.net.UnknownHostException | RuntimeException e) {
             return null;
         }
+    }
+
+    /** Four parts of 0 to 255, so InetAddress parses it as a literal and never resolves it. */
+    private static boolean isDottedQuad(String text) {
+        String[] parts = text.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (int i = 0; i < parts.length; i++) {
+            if (!parts[i].matches("\\d{1,3}") || Integer.parseInt(parts[i]) > 255) return false;
+        }
+        return true;
     }
 
     /**
@@ -1323,7 +1339,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         }
         matches = liftableBy(source, matches);
         if (!matches.isEmpty()) {
-            revokeMatches(ctx, source, type, uuid, name, name, reason, silentFlag, publicFlag, matches);
+            revokeMatches(ctx, source, type, uuid, name, reason, silentFlag, publicFlag, matches);
             return;
         }
         revokeFromBot(ctx, source, type, uuid, name, reason, silentFlag, publicFlag);
@@ -1369,7 +1385,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
                         : "§eNo active " + label + " for §f" + name));
                 return;
             }
-            revokeMatches(current, source, type, uuid, name, name, reason, silentFlag, publicFlag, found);
+            revokeMatches(current, source, type, uuid, name, reason, silentFlag, publicFlag, found);
         });
     }
 
@@ -1442,7 +1458,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
 
     /** Lifts rows already chosen, from the mirror or from the bot, and announces it. */
     private void revokeMatches(ModuleContext ctx, CommandSource source, String type, String uuid,
-            String name, String toldAs, String reason, boolean silentFlag, boolean publicFlag,
+            String name, String reason, boolean silentFlag, boolean publicFlag,
             List<ActivePunishment> matches) {
         // A hidden row takes the silence decision out of play, in the same way issuing one does.
         // -p plus the silence override would otherwise publish "Adam unbanned Steve" to a server
@@ -1501,7 +1517,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         for (int i = 0; i < matches.size(); i++) {
             refreshRevokeCandidacy(revokeFamily(matches.get(i).type), uuid, name);
         }
-        source.sendMessage(Msg.legacy("§aRevoked " + matches.size() + " punishment(s) for §f" + toldAs));
+        source.sendMessage(Msg.legacy("§aRevoked " + matches.size() + " punishment(s) for §f" + name));
         // Once, on the verb the moderator typed, rather than once per matching row: /unban lifts a
         // ban and an ipban together, and "Adam unbanned Steve" twice is noise, not information.
         PunishmentSettings settings = PunishmentSettings.from(ctx.config());

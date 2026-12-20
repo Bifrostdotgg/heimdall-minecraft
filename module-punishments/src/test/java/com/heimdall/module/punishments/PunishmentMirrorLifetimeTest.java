@@ -314,32 +314,6 @@ class PunishmentMirrorLifetimeTest {
     }
 
     @Test
-    @DisplayName("/unbanip names the banned account only to a holder of the dupeip node")
-    void unbanIpKeepsTheAltLinkBehindDupeip() throws Exception {
-        try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
-            bot.syncResponds(ipBanSnapshot(), "\"etag-ban\"");
-            PunishmentsHarness harness = gatekeeper(bot, "nolink");
-            try {
-                waitFor(() -> "\"etag-ban\"".equals(harness.module.mirrorForTest().lastEtag()));
-                harness.login(ALT, ALT_NAME, BANNED_IP);
-
-                FakeCommandSource moderator = FakeCommandSource.player("Mod")
-                        .grant(PunishmentPermissions.nodeFor("unbanip"));
-                harness.module.onStaffCommand(moderator, "unbanip", Arrays.asList(ALT_NAME));
-
-                assertTrue(moderator.wasTold("Revoked 1 punishment(s) for " + ALT_NAME + "'s address"),
-                        moderator.messageText().toString());
-                for (String line : moderator.messageText()) {
-                    assertFalse(line.contains(BANNED_NAME), "which account shares the address is "
-                            + "what /dupeip answers: " + line);
-                }
-            } finally {
-                harness.close();
-            }
-        }
-    }
-
-    @Test
     @DisplayName("/unbanip takes a Floodgate name with a dot as a player, not an address")
     void unbanIpDotPrefixedNameIsAPlayer() throws Exception {
         try (ScriptedPunishApi bot = new ScriptedPunishApi()) {
@@ -387,7 +361,10 @@ class PunishmentMirrorLifetimeTest {
         assertNull(HeimdallPunishmentsModule.addressLiteral(".BedrockAlt"));
         assertNull(HeimdallPunishmentsModule.addressLiteral("Steve"));
         assertNull(HeimdallPunishmentsModule.addressLiteral("example.com"), "never a DNS lookup");
-        assertNull(HeimdallPunishmentsModule.addressLiteral("999.1.1.1"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral("999.1.1.1"), "and no lookup either");
+        assertNull(HeimdallPunishmentsModule.addressLiteral("::ffff:999.1.1.1"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral("203.0.113.7:abc"));
+        assertNull(HeimdallPunishmentsModule.addressLiteral("1.2.3"));
     }
 
     @Test
