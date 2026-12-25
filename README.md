@@ -495,16 +495,23 @@ and `updatesCheckIntervalHours`, which need a restart.
 ## When the bot is unreachable
 
 The plugin keeps running on the last configuration it received. Punishments keep working from the
-local copy. For logins, the whitelist's **fallback mode** on the dashboard decides:
+local copy. For logins, the whitelist module's `apiFallbackMode` setting decides:
 
 | Mode | When the bot cannot be asked |
 | --- | --- |
-| `whitelist-only` (default) | Players in the local mirror get in. The mirror is a full copy of the whitelist, kept current while connected, so whitelisted players do not notice an outage |
+| `whitelist-only` (default) | Players in the local mirror get in, for up to 7 days after the last sync. The mirror is a full copy of the whitelist, kept current while connected |
 | `allow` | Everyone gets in. The server stays open, and so does the whitelist |
 | `deny` | Nobody gets in |
 
 The default is the right choice for almost every server. Each login check is tried `retries` times
-before the fallback applies.
+before the fallback applies. For about the first hour of an outage the mirror answers on its own.
+After that each login asks the bot first, so joining can take several seconds longer.
+
+Someone removed from the whitelist during an outage can still join until the plugin reaches the bot
+again. The 7 days are the module's `outageHoldHours` setting (168); `0` stops at the mirror's
+ordinary one-hour window. `apiFallbackMode` and `outageHoldHours` arrive with the module's settings
+from the bot. The dashboard has no field for either yet, so a server runs on the defaults above,
+except that one upgraded from v2 keeps the fallback mode it had.
 
 ## Troubleshooting
 
@@ -513,7 +520,7 @@ is wrong. `/hd status all` is the version to paste into a support ticket, and `/
 on verbose logging.
 
 **"Whitelist system is temporarily unavailable" on join.** The bot could not be asked and the
-player is not in the mirror. Check the bot and tunnel lines of `/hd status`, and that the server can
+player is not in the mirror, or the outage has outlasted it. Check the bot and tunnel lines of `/hd status`, and that the server can
 reach `endpoint` over HTTPS. No inbound ports are needed.
 
 **A player is let in or refused and you do not know why.** `/hd test <player>` runs the real check

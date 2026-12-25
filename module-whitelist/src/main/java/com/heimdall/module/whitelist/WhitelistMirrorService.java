@@ -4,6 +4,7 @@ import com.heimdall.core.http.HeimdallApi;
 import com.heimdall.core.http.model.WhitelistSyncEntry;
 import com.heimdall.core.http.model.WhitelistSyncResult;
 import com.heimdall.core.log.HeimdallLogger;
+import com.heimdall.core.mirror.MirrorPolicy;
 import com.heimdall.core.mirror.MirrorStore;
 import com.heimdall.core.module.ModuleContext;
 import com.heimdall.core.platform.PlayerHandle;
@@ -93,6 +94,22 @@ final class WhitelistMirrorService {
     /** Whether the mirror currently vouches for this player. */
     boolean isWhitelisted(UUID uuid) {
         return mirror.isPresent(key(uuid));
+    }
+
+    /**
+     * Whether the last synced whitelist vouches for this player, for a login the bot could not be
+     * asked about. See {@link WhitelistSettings#outageHoldHours()}.
+     *
+     * <p>With the poll switched off nothing prunes a removed player, so nothing is held either.
+     */
+    boolean isHeldForOutage(UUID uuid) {
+        return isWhitelisted(uuid)
+                || (settings.get().prewarmEnabled() && mirror.getHeld(key(uuid)) != null);
+    }
+
+    /** Drops a player the bot has just said is not whitelisted, so a later outage cannot admit them. */
+    void forget(UUID uuid) {
+        mirror.evict(key(uuid));
     }
 
     /**
@@ -281,10 +298,15 @@ final class WhitelistMirrorService {
      * module's.
      */
     static MirrorStore<String> openMirror(ModuleContext context, WhitelistSettings settings) {
-        return context.mirror(MIRROR_NAME, String.class, com.heimdall.core.mirror.MirrorPolicy.builder()
+        return context.mirror(MIRROR_NAME, String.class, policy(settings).build());
+    }
+
+    /** The mirror's rules, as the settings have them. Apart from opening it so a test can set the clock. */
+    static MirrorPolicy.Builder policy(WhitelistSettings settings) {
+        return MirrorPolicy.builder()
                 .windowMs(settings.cacheWindowMs())
                 .maxExtensionHours(settings.maxExtensionHours())
-                .build());
+                .outageHoldHours(settings.outageHoldHours());
     }
 
     /**
@@ -330,7 +352,7 @@ final class WhitelistMirrorService {
         }
         String wanted = username.trim();
         for (String key : mirror.keys()) {
-            String held = mirror.get(key);
+            String held = mirror.getHeld(key);
             if (held != null && held.equalsIgnoreCase(wanted)) {
                 try {
                     return UUID.fromString(key);

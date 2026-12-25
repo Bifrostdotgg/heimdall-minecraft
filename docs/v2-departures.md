@@ -1721,15 +1721,15 @@ directions.
 
 Everything the whitelist module reads from its settings is read live, at the point of use, because a
 settings change does not re-enable a module and a field captured in `enable()` is permanently stale
-after the first dashboard edit. Two values are the exception: `cacheWindow` and `maxExtensionHours`
-are baked into the `MirrorPolicy` when the store is opened, so a change to either takes effect the
+after the first dashboard edit. Three values are the exception: `cacheWindow`, `maxExtensionHours`
+and `outageHoldHours` (D95) are baked into the `MirrorPolicy` when the store is opened, so a change to any takes effect the
 next time the module is enabled — toggling it off and on is enough.
 
 Reopening the store in place was rejected. Two `MirrorStore`s over one file, one of them with a
 debounced write still pending, is a way to lose the file — and losing the whitelist mirror is
 precisely the thing that turns a bot outage into an outage for every player.
 
-The module logs a warning naming both settings when it sees one of them change, because a setting
+The module logs a warning naming the settings when it sees one of them change, because a setting
 that appears to save and silently does nothing is worse than one that says when it will apply.
 
 ### D58 — an offline target is refused on every platform
@@ -3095,6 +3095,23 @@ update. `announcementsEnabled: false` turns all of it off. The feed is written o
 system's `/admin/plugin-feed` page (Heimdall repo) and cached by the gateway.
 
 ---
+
+### D95 - the whitelist mirror outlasts its window while the bot cannot be asked
+
+**Before:** a whitelist entry stopped being served 60 minutes after its last confirmation, or at
+most 24 hours after it with recent activity. An outage longer than that refused whitelisted players,
+because no poll was succeeding to renew them.
+**Now:** the entries the last full sync carried are kept for `outageHoldHours` after their last
+confirmation, 168 by default. They are still not served by an ordinary read. A login past the window
+asks the bot, and only when that fails does the `whitelist-only` fallback use the held entry
+(`MirrorStore.getHeld`). So the hold needs no judgement about whether the bot is down: the login that
+relies on it has just found out.
+
+The #771 ceiling is unchanged and still limits what a player's own activity can do. The hold is
+separate from it and longer. What it costs is that a removal made during an outage is not enforced
+until the plugin reaches the bot. The bot saying a player is not whitelisted drops their entry at
+once, so a later failure cannot admit them. Nothing is held for a player only a login confirmed, or
+with the pre-warm poll switched off, because no sync would ever prune those.
 
 ## Structure
 

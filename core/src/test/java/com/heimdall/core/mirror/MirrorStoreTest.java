@@ -73,6 +73,92 @@ class MirrorStoreTest {
                 .open();
     }
 
+    /** The same rules plus a seven day outage hold. */
+    private MirrorStore<String> openWithHold(Path dir) {
+        return MirrorStore.builder(logger, file(dir), String.class)
+                .policy(MirrorPolicy.builder()
+                        .windowMinutes(60)
+                        .maxExtensionHours(24)
+                        .outageHoldHours(7 * 24)
+                        .saveDebounceMs(0)
+                        .clock(clock)
+                        .build())
+                .open();
+    }
+
+    @Nested
+    @DisplayName("the outage hold")
+    class OutageHold {
+
+        @Test
+        @DisplayName("an expired synced entry answers getHeld and not get, until the hold ends")
+        void servedOnlyWhenAskedFor(@TempDir Path dir) {
+            MirrorStore<String> mirror = openWithHold(dir);
+            mirror.reconcile(Collections.singletonMap(UUID, USER));
+
+            clock.advance(3 * 24 * ONE_HOUR);
+            assertNull(mirror.get(UUID), "an ordinary read still sends the caller to the bot");
+            assertEquals(0, mirror.sweepExpired());
+            assertEquals(USER, mirror.getHeld(UUID));
+
+            clock.advance(4 * 24 * ONE_HOUR);
+            assertEquals(USER, mirror.getHeld(UUID), "seven days exactly is inside the hold");
+            clock.advance(1);
+            assertNull(mirror.getHeld(UUID));
+            assertEquals(1, mirror.sweepExpired());
+        }
+
+        @Test
+        @DisplayName("the hold survives a restart")
+        void survivesAReopen(@TempDir Path dir) {
+            MirrorStore<String> before = openWithHold(dir);
+            before.reconcile(Collections.singletonMap(UUID, USER));
+            before.close();
+            clock.advance(48 * ONE_HOUR);
+
+            assertEquals(USER, openWithHold(dir).getHeld(UUID));
+        }
+
+        @Test
+        @DisplayName("an entry no sync carried is not held")
+        void recordOnlyIsNotHeld(@TempDir Path dir) {
+            MirrorStore<String> mirror = openWithHold(dir);
+            mirror.record(UUID, USER);
+
+            clock.advance(ONE_HOUR + 1);
+
+            assertNull(mirror.getHeld(UUID));
+        }
+
+        @Test
+        @DisplayName("activity does not bring a held entry back into ordinary reads")
+        void activityDoesNotReviveIt(@TempDir Path dir) {
+            MirrorStore<String> mirror = openWithHold(dir);
+            mirror.reconcile(Collections.singletonMap(UUID, USER));
+            clock.advance(2 * ONE_HOUR);
+
+            assertFalse(mirror.extendOnEvent(UUID, 2 * ONE_HOUR));
+            assertNull(mirror.get(UUID));
+        }
+
+        @Test
+        @DisplayName("a 304 after the outage renews what was held, and a full sync prunes it")
+        void theFirstAnswerSettlesIt(@TempDir Path dir) {
+            MirrorStore<String> mirror = openWithHold(dir);
+            mirror.reconcile(Collections.singletonMap(UUID, USER));
+            mirror.setLastEtag("v1");
+            clock.advance(48 * ONE_HOUR);
+            assertNull(mirror.get(UUID));
+            assertEquals("v1", mirror.lastEtag(), "nothing is missing, so the tag still holds");
+
+            mirror.confirmUnchanged();
+            assertEquals(USER, mirror.get(UUID));
+
+            mirror.reconcile(Collections.<String, String>emptyMap());
+            assertNull(mirror.getHeld(UUID));
+        }
+    }
+
     private static Path file(Path dir) {
         return dir.resolve("whitelist-mirror.json");
     }

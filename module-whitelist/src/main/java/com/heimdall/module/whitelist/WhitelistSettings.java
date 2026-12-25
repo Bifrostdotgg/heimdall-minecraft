@@ -35,6 +35,9 @@ final class WhitelistSettings {
     /** v2: {@code cache.maxExtensionHours: 24}. The #771 ceiling; 0 disables it. */
     static final long DEFAULT_MAX_EXTENSION_HOURS = 24L;
 
+    /** Seven days. How long the last synced whitelist is used while the bot cannot be asked. */
+    static final long DEFAULT_OUTAGE_HOLD_HOURS = 168L;
+
     /** v2: {@code cache.prewarm.intervalMinutes: 5}, clamped to a floor of 1. */
     static final long DEFAULT_PREWARM_INTERVAL_MINUTES = 5L;
 
@@ -83,6 +86,18 @@ final class WhitelistSettings {
      */
     long maxExtensionHours() {
         return Math.max(0L, settings.longValue("maxExtensionHours", DEFAULT_MAX_EXTENSION_HOURS));
+    }
+
+    /**
+     * How long after the last successful sync {@link FallbackMode#WHITELIST_ONLY} still admits the
+     * players it carried, in hours. {@code 0} stops at the ordinary expiry.
+     *
+     * <p>Longer than {@link #maxExtensionHours()} on purpose, and not a way round it: that limit
+     * applies while the bot can be asked, and this is reached only when it could not be. The cost is
+     * that a removal made during the outage reaches this server when the outage ends.
+     */
+    long outageHoldHours() {
+        return Math.max(0L, settings.longValue("outageHoldHours", DEFAULT_OUTAGE_HOLD_HOURS));
     }
 
     /** Whether the full-whitelist pre-warm poll runs at all. v2: {@code cache.prewarm.enabled}. */

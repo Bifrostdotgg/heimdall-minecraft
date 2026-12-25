@@ -35,12 +35,14 @@ public final class MirrorPolicy {
     private final long saveDebounceMs;
     private final LongSupplier clock;
     private final boolean timedExpiry;
+    private final long outageHoldMs;
 
     private MirrorPolicy(Builder builder) {
         this.timedExpiry = builder.timedExpiry;
         this.windowMs = Math.max(0, builder.windowMs);
         this.maxExtensionMs = Math.max(0, builder.maxExtensionMs);
         this.saveDebounceMs = Math.max(0, builder.saveDebounceMs);
+        this.outageHoldMs = Math.max(0, builder.outageHoldMs);
         this.clock = builder.clock == null ? SYSTEM_CLOCK : builder.clock;
     }
 
@@ -123,6 +125,23 @@ public final class MirrorPolicy {
     }
 
     /**
+     * Until when an entry is kept for {@link MirrorStore#getHeld}, which may be after it has
+     * stopped being served by an ordinary read.
+     *
+     * <p>Only an entry the last full sync carried is held longer than its effective expiry. The
+     * hold is measured from the last verification and is separate from {@link #maxExtensionMs()}:
+     * that one limits what a player's own activity can do, and this one is asked for only once the
+     * bot has failed to answer.
+     */
+    long heldUntil(long cacheExpiry, long lastVerified, boolean synced) {
+        long expiry = effectiveExpiry(cacheExpiry, lastVerified);
+        if (!synced || outageHoldMs == 0) {
+            return expiry;
+        }
+        return Math.max(expiry, saturatingAdd(lastVerified, outageHoldMs));
+    }
+
+    /**
      * Clamps a proposed new expiry to the ceiling, so nothing persisted ever claims a longer
      * lifetime than the bound allows.
      */
@@ -157,6 +176,7 @@ public final class MirrorPolicy {
         }
         return "MirrorPolicy{windowMs=" + windowMs
                 + ", maxExtensionMs=" + (isExtensionBounded() ? String.valueOf(maxExtensionMs) : "unbounded")
+                + ", outageHoldMs=" + outageHoldMs
                 + ", saveDebounceMs=" + saveDebounceMs + "}";
     }
 
@@ -166,6 +186,7 @@ public final class MirrorPolicy {
         private long windowMs = TimeUnit.MINUTES.toMillis(60);
         private long maxExtensionMs = TimeUnit.HOURS.toMillis(24);
         private long saveDebounceMs = TimeUnit.SECONDS.toMillis(5);
+        private long outageHoldMs;
         private LongSupplier clock;
         private boolean timedExpiry = true;
 
@@ -200,6 +221,12 @@ public final class MirrorPolicy {
         /** 0 disables the ceiling. */
         public Builder maxExtensionHours(long value) {
             return maxExtensionMs(value <= 0 ? 0 : TimeUnit.HOURS.toMillis(value));
+        }
+
+        /** See {@link MirrorPolicy#heldUntil}. 0, the default, holds nothing past its expiry. */
+        public Builder outageHoldHours(long value) {
+            this.outageHoldMs = value <= 0 ? 0 : TimeUnit.HOURS.toMillis(value);
+            return this;
         }
 
         /** 0 makes every mutation write synchronously — for tests, not for a login path. */

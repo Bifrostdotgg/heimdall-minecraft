@@ -42,6 +42,10 @@ import java.util.function.Supplier;
  * legacy file forces re-verification rather than being trusted. Setting {@link
  * MirrorPolicy#maxExtensionMs()} to 0 disables the bound.
  *
+ * <p>A policy with an outage hold keeps a synced entry for longer than that, but {@link #get} still
+ * does not serve it. Only {@link #getHeld} does, for a caller that has asked the bot and had no
+ * answer.
+ *
  * <h2>Reconcile and the never-throw contract</h2>
  *
  * <p>{@link #reconcile} makes the mirror match an authoritative set exactly, which includes
@@ -122,7 +126,8 @@ public final class MirrorStore<T> implements AutoCloseable {
      * The mirrored value, if it is still trustworthy.
      *
      * <p>An entry past its effective expiry is evicted here rather than merely ignored, so a stale
-     * value cannot be resurrected by a later {@link #extendOnEvent}.
+     * value cannot be resurrected by a later {@link #extendOnEvent}. The exception is an entry the
+     * policy holds for an outage, which stays for {@link #getHeld} and is not returned here.
      *
      * @return the value, or {@code null} if absent or expired
      */
@@ -134,7 +139,11 @@ public final class MirrorStore<T> implements AutoCloseable {
         if (entry == null) {
             return null;
         }
-        if (policy.now() > effectiveExpiry(entry)) {
+        long now = policy.now();
+        if (now > effectiveExpiry(entry)) {
+            if (now <= heldUntil(entry)) {
+                return null;
+            }
             if (entries.remove(key, entry) && entry.synced()) {
                 expiredOut();
             }
@@ -142,6 +151,19 @@ public final class MirrorStore<T> implements AutoCloseable {
             return null;
         }
         return entry.value();
+    }
+
+    /**
+     * The mirrored value, including one that has expired but is still held for an outage.
+     *
+     * <p>Only for a caller that has just failed to get an answer from the bot. A held entry was true
+     * at the last sync and may not be now, so it must never be preferred to asking.
+     *
+     * @return the value, or {@code null} if absent or past its hold
+     */
+    public T getHeld(String key) {
+        MirrorEntry<T> entry = key == null ? null : entries.get(key);
+        return entry == null || policy.now() > heldUntil(entry) ? null : entry.value();
     }
 
     /** Whether {@link #get} would return a value. Evicts an expired entry, exactly as {@code get} does. */
@@ -228,7 +250,7 @@ public final class MirrorStore<T> implements AutoCloseable {
      * from it. That is what stops activity alone from keeping a revoked value alive.
      *
      * <p>Does nothing for a key the mirror does not hold: activity is not evidence, so this can
-     * never create an entry.
+     * never create an entry. Nor for one that has expired and is only held for an outage.
      *
      * @param windowMs how far ahead of now the new expiry sits, before capping
      * @return whether an entry was found and updated
@@ -239,6 +261,9 @@ public final class MirrorStore<T> implements AutoCloseable {
         }
         final long now = policy.now();
         final long proposed = now + Math.max(0, windowMs);
+        if (isOnlyHeld(entries.get(key), now)) {
+            return false;
+        }
         // computeIfPresent, not get-then-mutate: the remapping runs under the bin lock, so a
         // reconcile landing at the same moment either happens entirely before or entirely after,
         // rather than interleaving into an expiry neither of them chose.
@@ -407,7 +432,7 @@ public final class MirrorStore<T> implements AutoCloseable {
     }
 
     /**
-     * Drops every entry past its effective expiry.
+     * Drops every entry past its effective expiry, or past its outage hold where it has one.
      *
      * <p>Reads evict lazily; this is the periodic sweep for entries nobody is asking about, which
      * would otherwise sit in memory and in the file forever.
@@ -419,7 +444,7 @@ public final class MirrorStore<T> implements AutoCloseable {
         int removed = 0;
         boolean syncedGone = false;
         for (Map.Entry<String, MirrorEntry<T>> entry : entries.entrySet()) {
-            if (now > effectiveExpiry(entry.getValue())
+            if (now > heldUntil(entry.getValue())
                     && entries.remove(entry.getKey(), entry.getValue())) {
                 removed++;
                 syncedGone |= entry.getValue().synced();
@@ -528,6 +553,15 @@ public final class MirrorStore<T> implements AutoCloseable {
     /** See {@link MirrorPolicy#effectiveExpiry} — the ceiling rule itself lives on the policy. */
     private long effectiveExpiry(MirrorEntry<T> entry) {
         return policy.effectiveExpiry(entry.cacheExpiry(), entry.lastVerified());
+    }
+
+    /** See {@link MirrorPolicy#heldUntil}. Never earlier than {@link #effectiveExpiry}. */
+    private long heldUntil(MirrorEntry<T> entry) {
+        return policy.heldUntil(entry.cacheExpiry(), entry.lastVerified(), entry.synced());
+    }
+
+    private boolean isOnlyHeld(MirrorEntry<T> entry, long now) {
+        return entry != null && now > effectiveExpiry(entry) && now <= heldUntil(entry);
     }
 
     /** See {@link MirrorPolicy#cap}. */

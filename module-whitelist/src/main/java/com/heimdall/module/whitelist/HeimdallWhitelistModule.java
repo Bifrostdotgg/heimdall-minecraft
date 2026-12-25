@@ -50,8 +50,9 @@ import java.util.function.Supplier;
  *
  * <p>Everything goes through {@link WhitelistSettings}, constructed at the point of use, so a
  * dashboard edit applies immediately. One exception, and it is documented rather than hidden: the
- * mirror's base window and its #771 extension ceiling are baked into the {@code MirrorPolicy} when
- * the store is opened, so changing {@code cacheWindow} or {@code maxExtensionHours} takes effect the
+ * mirror's base window, its #771 extension ceiling and its outage hold are baked into the
+ * {@code MirrorPolicy} when the store is opened, so changing {@code cacheWindow},
+ * {@code maxExtensionHours} or {@code outageHoldHours} takes effect the
  * next time the module is enabled — switching it off and on in the dashboard is enough. Reopening
  * the store in place was rejected: two {@code MirrorStore}s over one file, one with a debounced
  * write still pending, is a way to lose the file. The module logs when it sees such a change, so an
@@ -93,6 +94,7 @@ public final class HeimdallWhitelistModule
     private volatile PlatformFacade platform;
     private volatile long openedWithCacheWindowMs;
     private volatile long openedWithMaxExtensionHours;
+    private volatile long openedWithOutageHoldHours;
 
     /**
      * The debouncer behind {@code whitelist_changed}.
@@ -137,6 +139,7 @@ public final class HeimdallWhitelistModule
         WhitelistSettings atOpen = settings.get();
         openedWithCacheWindowMs = atOpen.cacheWindowMs();
         openedWithMaxExtensionHours = atOpen.maxExtensionHours();
+        openedWithOutageHoldHours = atOpen.outageHoldHours();
 
         final WhitelistMirrorService mirrorService = new WhitelistMirrorService(
                 ctx.logger(), ctx.api(), WhitelistMirrorService.openMirror(ctx, atOpen), settings);
@@ -273,9 +276,11 @@ public final class HeimdallWhitelistModule
      */
     private void warnIfMirrorShapeChanged(ModuleContext ctx, WhitelistSettings now) {
         if (now.cacheWindowMs() != openedWithCacheWindowMs
-                || now.maxExtensionHours() != openedWithMaxExtensionHours) {
-            ctx.logger().warn("cacheWindow or maxExtensionHours changed, and both are fixed when the "
-                    + "mirror is opened — switch this module off and on again for them to apply");
+                || now.maxExtensionHours() != openedWithMaxExtensionHours
+                || now.outageHoldHours() != openedWithOutageHoldHours) {
+            ctx.logger().warn("cacheWindow, maxExtensionHours or outageHoldHours changed, and all "
+                    + "three are fixed when the mirror is opened: switch this module off and "
+                    + "on again for them to apply");
         }
     }
 
@@ -399,7 +404,7 @@ public final class HeimdallWhitelistModule
                 .stage(outcome.stage())
                 .message(outcome.message())
                 .queuePosition(outcome.queuePosition())
-                .mirrored(live != null && live.isWhitelisted(attempt.uuid()))
+                .mirrored(live != null && live.isHeldForOutage(attempt.uuid()))
                 .build();
     }
 

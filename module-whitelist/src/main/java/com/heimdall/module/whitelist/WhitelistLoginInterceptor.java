@@ -276,6 +276,9 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
             logger.debug(() -> "the bot allowed " + attempt.username());
             return Outcome.of(Verdict.allow(), "the bot allowed them");
         }
+        if (commit) {
+            mirror.forget(attempt.uuid());
+        }
         if (result.action() == ConnectionAction.PENDING_APPROVAL) {
             // queuePosition is a nullable Integer on purpose (departure D1): the scheduled
             // auto-whitelist branch omits the key entirely, and v2 could not tell that from
@@ -305,7 +308,9 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
      * <p>v2's three modes, unchanged. {@code whitelist-only} is the default and the interesting one:
      * it consults the mirror, which the pre-warm poll keeps as a complete copy of the whitelist — so
      * a bot redeploy is invisible to every whitelisted player rather than to the handful who
-     * happened to connect recently.
+     * happened to connect recently. The copy stays usable here for longer than the mirror answers on
+     * its own, because by this point the bot has been asked and did not answer: see
+     * {@link WhitelistSettings#outageHoldHours()}.
      */
     private Outcome fallback(WhitelistSettings current, LoginAttempt attempt, String reason) {
         switch (current.apiFallbackMode()) {
@@ -323,7 +328,7 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
                         current.apiUnavailableMessage());
             case WHITELIST_ONLY:
             default:
-                if (mirror.isWhitelisted(attempt.uuid())) {
+                if (mirror.isHeldForOutage(attempt.uuid())) {
                     logger.warn("admitting " + attempt.username() + " from the mirror with the bot "
                             + "unreachable (" + reason + ")");
                     return Outcome.of(Verdict.allow(),
