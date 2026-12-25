@@ -192,6 +192,8 @@ jobs:
         with:
           name: smoke-log-${{ matrix.row }}
           path: smoke/.work/**/server.log
+          # .work is hidden, and the action skips hidden files unless told not to.
+          include-hidden-files: true
           if-no-files-found: warn
 
   publish:
