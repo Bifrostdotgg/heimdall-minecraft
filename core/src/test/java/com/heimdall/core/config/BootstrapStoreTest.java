@@ -333,6 +333,60 @@ class BootstrapStoreTest {
         assertOffAt(dir, 1);
     }
 
+    @Test
+    @DisplayName("releasing console drops every spelling of it, and leaves other modules disabled")
+    void releaseSticks(@TempDir Path dir) throws IOException {
+        for (String off : new String[] {
+                "disabledModules: Console bridge", "disabledModules: bridge\ndisabledmodules: console",
+                "disabledModules: [bridge, CONSOLE]\nDisabledModules:\n  - console"}) {
+            write(dir, "serverId: survival\nfuture: 1\n" + off + "\n");
+            BootstrapStore store = storeIn(dir);
+            BootstrapConfig config = store.load();
+            assertTrue(modules(config).contains("console"), off);
+
+            BootstrapConfig released = store.save(config, true);
+            assertEquals("bridge", released.disabledModules(), off);
+            assertTrue(store.consoleDisabledLines().isEmpty(), read(dir));
+            assertEquals("bridge", storeIn(dir).load().disabledModules(), read(dir));
+            assertEquals("bridge", storeIn(dir).save(released).disabledModules(), read(dir));
+            assertTrue(read(dir).contains("future"), read(dir));
+        }
+    }
+
+    @Test
+    @DisplayName("releasing console while another setting still disables it keeps it off")
+    void nestedEntryOutlivesTheRelease(@TempDir Path dir) throws IOException {
+        write(dir, "serverId: survival\nsettings:\n  disabledModules: console\n");
+        BootstrapStore store = storeIn(dir);
+
+        BootstrapConfig released = store.save(store.load(), true);
+
+        assertEquals("console", released.disabledModules());
+        assertEquals(released, storeIn(dir).load(), "what runs now is what the next start runs");
+        List<Integer> lines = store.consoleDisabledLines();
+        assertEquals(1, lines.size());
+        assertEquals("  disabledModules: console",
+                read(dir).split("\n")[lines.get(0).intValue() - 1]);
+    }
+
+    @Test
+    @DisplayName("console switched off by the text alone is logged once per boot, with its line")
+    void consoleOffByTextIsLogged(@TempDir Path dir) throws IOException {
+        write(dir, "serverId: survival\ndisabledmodules: console\n");
+        BootstrapStore store = storeIn(dir);
+        store.load();
+        store.load();
+        assertEquals(1, logger.at(LogLevel.WARN).size(), logger.records().toString());
+        assertTrue(logger.logged(LogLevel.WARN, "(line 2)"));
+        store.read();
+        assertEquals(2, logger.at(LogLevel.WARN).size(), "a reload says it again");
+
+        logger.clear();
+        write(dir, "serverId: survival\ndisabledModules: [bridge, console]\n");
+        storeIn(dir).load();
+        assertTrue(logger.at(LogLevel.WARN).isEmpty(), "an ordinary entry needs no explaining");
+    }
+
     private void assertOffAt(Path dir, int line) throws IOException {
         logger.clear();
         assertFalse(storeIn(dir).load().remoteCommands(), read(dir));

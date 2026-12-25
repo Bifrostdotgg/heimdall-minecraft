@@ -122,30 +122,7 @@ class AdminCommandTest {
         @DisplayName("disable persists to bootstrap.yml and status shows it")
         void disablePersistsAndShows() {
             // A registered module the command can actually act on.
-            runtime.modules().register(new com.heimdall.core.module.HeimdallModule() {
-                @Override
-                public String id() {
-                    return "whitelist";
-                }
-
-                @Override
-                public java.util.Set<String> capabilities() {
-                    return Collections.emptySet();
-                }
-
-                @Override
-                public java.util.Set<ServerRole> roles() {
-                    return Collections.emptySet();
-                }
-
-                @Override
-                public void enable(com.heimdall.core.module.ModuleContext ctx) {
-                }
-
-                @Override
-                public void disable() {
-                }
-            });
+            runtime.modules().register(module("whitelist"));
             install();
 
             assertTrue(anyContains(say("disable"), "off locally"),
@@ -159,6 +136,24 @@ class AdminCommandTest {
 
             assertTrue(anyContains(say("enable", "whitelist"), "dashboard controls it again"));
             assertFalse(runtime.locallyDisabledModules().contains("whitelist"));
+        }
+
+        @Test
+        @DisplayName("enable console says when another setting in the file still disables it")
+        void enableConsoleNamesWhatItCannotRemove() throws Exception {
+            runtime.close();
+            java.nio.file.Files.write(dataDir.resolve("bootstrap.yml"),
+                    "debug: false\nsettings:\n  disabledModules: console\n"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            runtime = HeimdallRuntime.builder(logger, platform).bootstrapStore(store).build();
+            runtime.modules().register(module("console"));
+            install();
+
+            List<String> said = say("enable", "console");
+
+            assertTrue(anyContains(said, "still disables console at line "
+                    + store.consoleDisabledLines().get(0)), said.toString());
+            assertFalse(anyContains(said, "Cleared the local override"), said.toString());
         }
 
         @Test
@@ -188,6 +183,33 @@ class AdminCommandTest {
             install();
             assertTrue(anyContains(say("disable", "teleport"), "no module called"));
         }
+    }
+
+    private static com.heimdall.core.module.HeimdallModule module(final String id) {
+        return new com.heimdall.core.module.HeimdallModule() {
+            @Override
+            public String id() {
+                return id;
+            }
+
+            @Override
+            public java.util.Set<String> capabilities() {
+                return Collections.emptySet();
+            }
+
+            @Override
+            public java.util.Set<ServerRole> roles() {
+                return Collections.emptySet();
+            }
+
+            @Override
+            public void enable(com.heimdall.core.module.ModuleContext ctx) {
+            }
+
+            @Override
+            public void disable() {
+            }
+        };
     }
 
     private static boolean anyContains(List<String> lines, String needle) {

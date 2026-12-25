@@ -721,7 +721,9 @@ public final class HeimdallRuntime implements AutoCloseable {
      * lever an operator has when the bot is unreachable, and "I turned it off here" has to win.
      *
      * @param disabled {@code true} to disable, {@code false} to clear the local override
-     * @return the module ids now disabled locally
+     * @return the module ids now disabled locally. After enabling {@code console} it is still among
+     *     them when the file disables it in a place a save cannot edit: see
+     *     {@link BootstrapStore#consoleDisabledLines()}
      * @throws IOException if the change could not be written; the in-memory state is left unchanged
      */
     public Set<String> setModuleLocallyDisabled(String moduleId, boolean disabled) throws IOException {

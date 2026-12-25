@@ -163,7 +163,9 @@ A server that started on a broken file does not write over it. `/hd disable`, `/
 server runs), the old one is kept next to it as `bootstrap.yml.broken`. That copy can hold the token.
 
 Turning it back on is a change you make yourself: make the file say `remoteCommands: true`, once, and run `/hd reload`
-(and `/hd enable console` if you used that switch).
+(and `/hd enable console` if you used that switch). That command removes `console` from
+`disabledModules` however it was typed. If the file also has it inside some other setting, the module
+stays off and the reply names the line to edit.
 
 **These switches cover the dashboard's command box and nothing else.** Heimdall's own features also
 run commands as the console, and neither switch stops them:

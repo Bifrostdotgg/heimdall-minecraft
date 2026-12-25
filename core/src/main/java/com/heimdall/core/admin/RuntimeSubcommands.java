@@ -3,6 +3,7 @@ package com.heimdall.core.admin;
 import com.heimdall.core.command.CommandSource;
 import com.heimdall.core.config.BootstrapConfig;
 import com.heimdall.core.config.BootstrapNotLoadedException;
+import com.heimdall.core.config.BootstrapStore;
 import com.heimdall.core.config.BootstrapUnreadableException;
 import com.heimdall.core.module.ModuleManager;
 import com.heimdall.core.module.ModuleState;
@@ -235,8 +236,9 @@ final class RuntimeSubcommands {
                         + "§c. §7/" + context.label() + " modules§c lists the ones it has."));
                 return;
             }
+            Set<String> stillOff;
             try {
-                context.runtime().setModuleLocallyDisabled(module, disable);
+                stillOff = context.runtime().setModuleLocallyDisabled(module, disable);
             } catch (BootstrapNotLoadedException notLoaded) {
                 source.sendMessage(Msg.legacy("§c" + notLoaded.getMessage()));
                 return;
@@ -250,6 +252,13 @@ final class RuntimeSubcommands {
                 source.sendMessage(Msg.legacy("§aSwitched §f" + module + "§a off locally. It stays "
                         + "off — even if the dashboard says on — until §f/" + context.label()
                         + " enable " + module + "§a."));
+            } else if (stillOff.contains(module)) {
+                BootstrapStore store = context.runtime().bootstrapStore();
+                source.sendMessage(Msg.legacy("§eNot switched on: §f" + store.file()
+                        + "§e still disables " + module + " at line "
+                        + store.consoleDisabledLines().toString().replaceAll("[\\[\\]]", "")
+                        + ", inside another setting. Remove it there by hand, then run §f/"
+                        + context.label() + " enable " + module + "§e again."));
             } else {
                 source.sendMessage(Msg.legacy("§aCleared the local override on §f" + module
                         + "§a; the dashboard controls it again."));

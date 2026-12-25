@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
@@ -157,6 +158,22 @@ class RemoteCommandSwitchTest {
 
             runtime.setModuleLocallyDisabled("console", false);
             assertNull(runtime.remoteCommandRefusal());
+        }
+    }
+
+    @Test
+    @DisplayName("enabling another module never drops a console entry the running config has not seen")
+    void enablingAnotherModuleKeepsConsoleOff(@TempDir Path dataDir) throws Exception {
+        write(dataDir, "serverId: survival\ndisabledModules: bridge\n");
+        try (HeimdallRuntime runtime = offline(dataDir)) {
+            runtime.start();
+            assertNull(runtime.remoteCommandRefusal());
+
+            write(dataDir, "serverId: survival\ndisabledModules: bridge console\n");
+            assertEquals(Collections.singleton("console"),
+                    runtime.setModuleLocallyDisabled("bridge", false));
+            assertNotNull(runtime.remoteCommandRefusal());
+            assertTrue(read(dataDir).contains("disabledModules: console"), read(dataDir));
         }
     }
 

@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -155,6 +156,9 @@ public final class BootstrapStore {
      */
     private String loggedFailure;
 
+    /** The warnings already given about the switches since the file was last read on request. */
+    private final Set<String> loggedWarnings = new HashSet<String>();
+
     public BootstrapStore(HeimdallLogger logger, Path file) {
         if (logger == null || file == null) {
             throw new IllegalArgumentException("logger and file are required");
@@ -181,7 +185,7 @@ public final class BootstrapStore {
      */
     public synchronized BootstrapConfig load() {
         try {
-            BootstrapConfig config = read();
+            BootstrapConfig config = readFile();
             loggedFailure = null;
             return config;
         } catch (BootstrapUnreadableException unreadable) {
@@ -228,6 +232,11 @@ public final class BootstrapStore {
      *     keeps it.
      */
     public synchronized BootstrapConfig read() {
+        loggedWarnings.clear();
+        return readFile();
+    }
+
+    private BootstrapConfig readFile() {
         if (Files.notExists(file)) {
             return BootstrapConfig.defaults();
         }
@@ -314,7 +323,13 @@ public final class BootstrapStore {
         }
         builder.remoteCommands(allowed);
         BootstrapConfig config = builder.build();
-        return disablesConsole(text, raw) ? withConsoleDisabled(config) : config;
+        if (!disablesConsole(text, raw)) {
+            return config;
+        }
+        if (!namesConsole(raw)) {
+            warnConsoleOff(text);
+        }
+        return withConsoleDisabled(config);
     }
 
     /**
@@ -338,21 +353,70 @@ public final class BootstrapStore {
 
     private void warnRemoteCommandsOff(String text) {
         List<Integer> lines = OwnerSwitches.remoteCommandsOffLines(text);
-        logger.warn(KEY_REMOTE_COMMANDS + " in " + file + " does not plainly say true"
-                + (lines.isEmpty() ? "" : " (line " + lines.toString().replaceAll("[\\[\\]]", "") + ")")
+        warnOnce(KEY_REMOTE_COMMANDS + " in " + file + " does not plainly say true" + at(lines)
                 + ", so console commands from the dashboard are refused. To allow them, leave one "
                 + "entry there, " + KEY_REMOTE_COMMANDS + ": true, and reload.");
+    }
+
+    private void warnConsoleOff(String text) {
+        warnOnce("The console module is disabled by " + file
+                + at(OwnerSwitches.consoleDisabledLines(text)) + ", although not as an ordinary "
+                + KEY_DISABLED_MODULES + " entry, so console commands from the dashboard are "
+                + "refused. To allow them, remove console there and reload.");
+    }
+
+    /** The platform and the runtime each load during one boot; the second adds nothing. */
+    private void warnOnce(String message) {
+        if (loggedWarnings.add(message)) {
+            logger.warn(message);
+        }
+    }
+
+    private static String at(List<Integer> lines) {
+        return lines.isEmpty()
+                ? "" : " (line " + lines.toString().replaceAll("[\\[\\]]", "") + ")";
+    }
+
+    /**
+     * The 1-based lines of the file as it is now that disable the console module, empty when none
+     * does or it cannot be read. After {@link #save(BootstrapConfig, boolean)} has released the
+     * module, these are the ones only the owner can take out: an entry inside some other setting.
+     */
+    public synchronized List<Integer> consoleDisabledLines() {
+        try {
+            return OwnerSwitches.consoleDisabledLines(readText());
+        } catch (IOException unreadable) {
+            return Collections.emptyList();
+        }
     }
 
     private static boolean disablesConsole(String text, Map<String, Object> raw) {
         return text.indexOf('\0') >= 0
                 || !OwnerSwitches.consoleDisabledLines(text).isEmpty()
-                || (raw != null
-                        && OwnerSwitches.namesConsole(asModuleIds(raw.get(KEY_DISABLED_MODULES))));
+                || namesConsole(raw);
+    }
+
+    private static boolean namesConsole(Map<String, Object> raw) {
+        return raw != null
+                && OwnerSwitches.namesConsole(asModuleIds(raw.get(KEY_DISABLED_MODULES)));
+    }
+
+    private static boolean hasConsoleDisabled(BootstrapConfig config) {
+        return Arrays.asList(config.disabledModules().split("\\s+")).contains(CONSOLE_MODULE_ID);
+    }
+
+    private static BootstrapConfig withoutConsoleDisabled(BootstrapConfig config) {
+        List<String> ids = new ArrayList<String>();
+        for (String id : config.disabledModules().split("\\s+")) {
+            if (!CONSOLE_MODULE_ID.equalsIgnoreCase(id)) {
+                ids.add(id);
+            }
+        }
+        return config.toBuilder().disabledModules(String.join(" ", ids)).build();
     }
 
     private static BootstrapConfig withConsoleDisabled(BootstrapConfig config) {
-        if (Arrays.asList(config.disabledModules().split("\\s+")).contains(CONSOLE_MODULE_ID)) {
+        if (hasConsoleDisabled(config)) {
             return config;
         }
         return config.toBuilder()
@@ -391,7 +455,9 @@ public final class BootstrapStore {
      * the same file.
      *
      * @param consoleReleased whether an admin has just switched the console module back on here,
-     *     which is the one save that may drop it from {@code disabledModules}
+     *     which is the one save that may drop it from {@code disabledModules}. It drops every spelling
+     *     of the id and of the key. Where another setting still holds such an entry the module stays
+     *     disabled, as it would be after the next load: see {@link #consoleDisabledLines()}
      * @return the config as written
      * @throws IOException if the file could not be written, or is broken and could not be copied
      */
@@ -402,7 +468,8 @@ public final class BootstrapStore {
         }
         String text = "";
         Map<String, Object> raw = null;
-        BootstrapConfig config = requested;
+        BootstrapConfig config =
+                consoleReleased ? withoutConsoleDisabled(requested) : requested;
         if (!Files.notExists(file)) {
             boolean read = false;
             String problem = null;
@@ -423,7 +490,11 @@ public final class BootstrapStore {
                 config = config.toBuilder().remoteCommands(false).build();
                 warnRemoteCommandsOff(text);
             }
-            if (!consoleReleased && (!read || disablesConsole(text, raw))) {
+            if (!consoleReleased && !hasConsoleDisabled(config)
+                    && (!read || disablesConsole(text, raw))) {
+                if (!namesConsole(raw)) {
+                    warnConsoleOff(text);
+                }
                 config = withConsoleDisabled(config);
             }
         }
@@ -470,10 +541,13 @@ public final class BootstrapStore {
             document.put(KEY_LEARNED_ROLE, config.learnedRole().wireName());
         }
         document.put(KEY_GUILD_ID_CACHE, config.guildId());
-        document.putAll(unknownKeys(raw));
+        document.putAll(unknownKeys(raw, consoleReleased));
 
-        AtomicFiles.writeUtf8(file, dumper().dump(document));
-        final BootstrapConfig written = config;
+        String saved = dumper().dump(document);
+        AtomicFiles.writeUtf8(file, saved);
+        final BootstrapConfig written =
+                consoleReleased && !OwnerSwitches.consoleDisabledLines(saved).isEmpty()
+                        ? withConsoleDisabled(config) : config;
         logger.debug(() -> "Wrote " + file + " (" + written + ")");
         return written;
     }
@@ -517,16 +591,19 @@ public final class BootstrapStore {
      * none, and is kept whole by {@link #keepBrokenFile} instead: refusing to save because the
      * <em>old</em> file was corrupt would leave the server unable to complete setup.
      */
-    private Map<String, Object> unknownKeys(Map<String, Object> raw) {
+    private Map<String, Object> unknownKeys(Map<String, Object> raw, boolean consoleReleased) {
         if (raw == null) {
             return Collections.emptyMap();
         }
         Map<String, Object> unknown = new LinkedHashMap<String, Object>();
         for (Map.Entry<String, Object> entry : raw.entrySet()) {
             // A differently capitalised remoteCommands has been honoured above. Kept, it would go on
-            // overruling the real key after the owner sets that back to true.
+            // overruling the real key after the owner sets that back to true. The same goes for
+            // disabledModules, once an admin has enabled console again.
             if (!KNOWN_KEYS.contains(entry.getKey())
-                    && !KEY_REMOTE_COMMANDS.equalsIgnoreCase(entry.getKey())) {
+                    && !KEY_REMOTE_COMMANDS.equalsIgnoreCase(entry.getKey())
+                    && !(consoleReleased
+                            && KEY_DISABLED_MODULES.equalsIgnoreCase(entry.getKey()))) {
                 unknown.put(entry.getKey(), entry.getValue());
             }
         }
