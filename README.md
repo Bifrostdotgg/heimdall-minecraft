@@ -205,7 +205,9 @@ works alongside LiteBans too, because LiteBans has no freeze of its own.
 game. Then preview the import with `/hd import --dry-run` (or **Preview import** on the dashboard),
 run `/hd import` on every server that has its own LiteBans database, switch to **Heimdall runs
 bans**, and remove LiteBans. The importer also reads AdvancedBan, BanManager and vanilla
-`banned-players.json`. IP addresses are hashed on the server before anything is sent. The full
+`banned-players.json`. If AdvancedBan is installed but cannot be read, the import stops and says so
+rather than bringing in part of the list; its punishments without a player UUID (offline-mode
+servers) are counted and left out. IP addresses are hashed on the server before anything is sent. The full
 runbook is in the docs:
 [Cutover from LiteBans](https://heimdall.gg/docs/integrations/minecraft#cutover-from-litebans).
 

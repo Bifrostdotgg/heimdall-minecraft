@@ -120,6 +120,15 @@ final class PunishmentImporters {
         }
         run.report("reading");
 
+        // First, so a refusal comes before anything is kept or sent.
+        AdvancedBanImporter.Result advancedBan = AdvancedBanImporter.read(logger);
+        if (advancedBan.error != null) {
+            run.fail("AdvancedBan is installed but its punishments could not be read ("
+                    + advancedBan.error + "). Nothing was imported. Keep AdvancedBan until an import "
+                    + "has read it; to import from the other sources alone, remove it first.");
+            return;
+        }
+
         LiteBansImporter.SightingSink sink = null;
         final int[] sightings = new int[1];
         if (ips != null) {
@@ -147,9 +156,8 @@ final class PunishmentImporters {
         }
         List<PunishmentImportRow> rows = new ArrayList<PunishmentImportRow>(liteBans.rows);
         run.sources.put("litebans", Integer.valueOf(liteBans.rows.size()));
-        List<PunishmentImportRow> advancedBan = AdvancedBanImporter.read(logger);
-        run.sources.put("advancedban", Integer.valueOf(advancedBan.size()));
-        rows.addAll(advancedBan);
+        run.sources.put("advancedban", Integer.valueOf(advancedBan.rows.size()));
+        rows.addAll(advancedBan.rows);
         List<PunishmentImportRow> banManager = BanManagerImporter.read(logger);
         run.sources.put("banmanager", Integer.valueOf(banManager.size()));
         rows.addAll(banManager);
@@ -157,7 +165,7 @@ final class PunishmentImporters {
         List<PunishmentImportRow> vanilla = VanillaBanImporter.read(root, logger);
         run.sources.put("vanilla", Integer.valueOf(vanilla.size()));
         rows.addAll(vanilla);
-        run.unusable = liteBans.unusable;
+        run.unusable = liteBans.unusable + advancedBan.unusable;
         run.historyNames = liteBans.historyRead ? liteBans.historyRows : -1;
         run.ipSightings = ips == null ? -1 : sightings[0];
         for (PunishmentImportRow row : rows) {
@@ -165,10 +173,14 @@ final class PunishmentImporters {
         }
 
         progress.line("Found " + rows.size() + " punishments (" + describe(run.sources) + ")"
-                + (run.unusable > 0 ? ", " + run.unusable + " LiteBans rows name nobody and are left out" : "")
+                + (liteBans.unusable > 0 ? ", " + liteBans.unusable + " LiteBans rows name nobody and are left out" : "")
                 + (run.serverScoped > 0 ? ", " + run.serverScoped
                         + " scoped to one server, imported network-wide" : "")
                 + ".");
+        if (advancedBan.unusable > 0) {
+            progress.line(advancedBan.unusable + " AdvancedBan punishments have no player UUID and are "
+                    + "left out. Issue those again in Heimdall before removing AdvancedBan.");
+        }
         if (liteBans.installed) {
             progress.line(liteBans.historyRead
                     ? "Read " + liteBans.historyRows + " LiteBans history rows"
