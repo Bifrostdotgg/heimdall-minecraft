@@ -598,9 +598,11 @@ starts or at any time during it, can keep joining until the plugin reaches the b
 the full 7 days. To keep somebody out during an outage, ban them on the server.
 
 The 7 days are the module's `outageHoldHours` setting (168, at most 720); `0` stops at the mirror's
-ordinary one-hour window. That window is also all that applies when the bot is reachable but refuses
-this server's token, or the server does not know its guild yet, because neither is an outage. `apiFallbackMode` and `outageHoldHours` arrive with the module's settings
-from the bot. The dashboard has no field for either yet, so a server runs on the defaults above,
+ordinary one-hour window. A 401 or 403 answer from the bot (a server token it rejects or cannot read,
+or a server clock more than five minutes off) is an answer and not an outage: the 7 days do not apply,
+and players are refused once that one-hour window runs out. The same goes for a server that does not
+know its guild yet. `apiFallbackMode` and `outageHoldHours` arrive with the module's settings from the
+bot. The dashboard has no field for either yet, so a server runs on the defaults above,
 except that one upgraded from v2 keeps the fallback mode it had.
 
 ## Troubleshooting
