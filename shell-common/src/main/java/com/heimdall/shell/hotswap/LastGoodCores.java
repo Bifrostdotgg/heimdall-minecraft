@@ -98,6 +98,11 @@ final class LastGoodCores {
             } catch (CoreArchiveException gone) {
                 log.warn("the previous core " + entry.file + " cannot be used: " + gone.getMessage());
                 continue;
+            } catch (RuntimeException notAPath) {
+                // A damaged record can name something this file system has no path for (a NUL, or a
+                // colon on Windows). The start that asked must go on to the next one.
+                log.warn("a recorded previous core cannot be used: " + notAPath);
+                continue;
             }
             if (!jar.identity().sha256().equals(entry.sha256)) {
                 log.warn("the previous core " + entry.file + " cannot be used: it changed since it "

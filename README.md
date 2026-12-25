@@ -513,7 +513,8 @@ what is live for this server. Players never see any of it. `announcementsEnabled
 If the installed version cannot start after a restart, the server runs the last core that did start
 there instead, so logins keep being checked. The console and every admin who joins are told, and that
 version is never installed automatically again. Each restart tries it once more until another version
-is installed.
+is installed. The plugin starts recording which cores worked with the first release that has this
+feature, so the first start after upgrading to it has no earlier core to fall back to.
 
 When there is no earlier core to run (a first install, or an update that changed the shell itself),
 the server refuses logins ("This server cannot check logins right now") rather than letting everyone

@@ -432,6 +432,28 @@ class ShellHostTest {
     }
 
     @Test
+    @DisplayName("a recorded name that is no path is skipped, and the next record is used")
+    void recordThatIsNoPath() throws Exception {
+        bootWith("alpha");
+        Path record = host.coreDirectory().resolve(LastGoodCores.FILE);
+        String good = new String(Files.readAllBytes(record),
+                java.nio.charset.StandardCharsets.UTF_8);
+        StringBuilder sha = new StringBuilder();
+        for (int i = 0; i < 64; i++) {
+            sha.append('a');
+        }
+        Files.write(record, ("file.0=heimdall-core-\\u0000.jar\nsha256.0=" + sha + "\n"
+                + good.replace("file.0", "file.1").replace("sha256.0", "sha256.1")).getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+
+        restartWith("failing");
+
+        assertEquals("1.0.0-alpha", host.runningCore().version());
+        assertTrue(platform.log.contains("a recorded previous core cannot be used"),
+                platform.log.lines().toString());
+    }
+
+    @Test
     @DisplayName("the sweep removes what a core left behind its back, and the shell closes its leftovers")
     void sweepAfterALeakyCore() throws Exception {
         bootWith("leaky");
