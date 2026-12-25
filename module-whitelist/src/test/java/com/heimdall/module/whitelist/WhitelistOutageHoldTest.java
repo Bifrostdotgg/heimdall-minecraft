@@ -16,6 +16,10 @@ import com.heimdall.core.roles.RoleSyncSink;
 import com.heimdall.stubbot.Outcome;
 import com.heimdall.stubbot.PlayerFixture;
 import com.heimdall.stubbot.StubBotConfig;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -128,6 +132,37 @@ class WhitelistOutageHoldTest {
             assertEquals(Verdict.Decision.ALLOW, gate.login(WhitelistHarness.ALLOWED));
             advanceHours(2);
             assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+        }
+    }
+
+    @Test
+    @DisplayName("a 401 or 403 that is not the bot's own JSON is a proxy talking, so the hold applies")
+    void aProxysRefusalUsesTheHold(@TempDir Path dir) throws Exception {
+        for (int status : new int[] {401, 403}) {
+            HttpServer proxy = HttpServer.create(
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            byte[] page = "<html>blocked</html>".getBytes(StandardCharsets.UTF_8);
+            proxy.createContext("/", exchange -> {
+                exchange.sendResponseHeaders(status, page.length);
+                exchange.getResponseBody().write(page);
+                exchange.close();
+            });
+            proxy.start();
+            try (WhitelistHarness h = WhitelistHarness.standalone(dir.resolve("s" + status))) {
+                Gate gate = new Gate(h, dir.resolve("s" + status), Payload.empty());
+                gate.mirror.syncNow();
+                h.apiClient.reconfigure(ApiSettings.builder()
+                        .baseUrl("http://127.0.0.1:" + proxy.getAddress().getPort())
+                        .guildId(StubBotConfig.DEFAULT_GUILD_ID).apiKey(StubBotConfig.DEFAULT_API_KEY)
+                        .serverId("survival").timeoutMs(4000).retries(1).retryDelayMs(20).build());
+
+                advanceHours(2);
+                assertEquals(Verdict.Decision.ALLOW, gate.login(WhitelistHarness.ALLOWED));
+                assertTrue(h.logger.logged(LogLevel.WARN, "whitelist check failed"),
+                        h.logger.records().toString());
+            } finally {
+                proxy.stop(0);
+            }
         }
     }
 

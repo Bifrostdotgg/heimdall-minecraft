@@ -161,6 +161,21 @@ class BukkitCommandListenerTest {
     }
 
     @Test
+    @DisplayName("another kind of command with the same name and no plugin is not the same command")
+    void sameNameOfAnotherKindIsNotTheSame() {
+        BukkitCommandLabels labels = new BukkitCommandLabels(label -> "r".equals(label)
+                ? new Command("reply") {
+                    @Override
+                    public boolean execute(CommandSender sender, String used, String[] args) {
+                        return true;
+                    }
+                }
+                : new Wrapper(null, "reply", "r", "respond"));
+
+        assertEquals(Collections.singletonList("respond"), type(labels, "/reply hi").otherLabels());
+    }
+
+    @Test
     @DisplayName("an unknown command, or a lookup that throws, still reaches the pipeline as typed")
     void unknownAndBroken() {
         assertTrue(type("/nothing here").otherLabels().isEmpty());
