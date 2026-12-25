@@ -160,8 +160,27 @@ through a later `/hd setup`.
 So only you turn it back on: make the file say `remoteCommands: true`, once, and run `/hd reload`
 (and `/hd enable console` if you used that switch).
 
-Neither switch covers the commands Heimdall's own features run: the punishment command of an
-`/offend` tier, and lifting a ban or mute in LiteBans when it is revoked in Heimdall.
+**These switches cover the dashboard's command box and nothing else.** Heimdall's own features also
+run commands as the console, and neither switch stops them:
+
+- **`/offend`.** The command of an offence tier is free text stored by the bot. When staff use
+  `/offend` on a server that is not in **Heimdall runs bans** mode, whatever the bot sends is run with
+  full console rights. It can be any command, including `/hd enable console`. Anyone who can edit
+  the tiers on the dashboard decides what it is.
+- **LiteBans, when Heimdall runs alongside it.** Lifting a ban or mute in Heimdall runs LiteBans'
+  unban or unmute command, and **Ban frozen players who log out** runs its ban command. The plugin
+  writes these itself, from a player's UUID and fixed words. The bot decides when they run and for
+  whom, not what they say.
+
+To run no command text from the bot at all, switch off all of these on the server itself, where the
+dashboard cannot turn them back on:
+
+1. `remoteCommands: false`, then `/hd reload`, or `/hd disable console`.
+2. `/hd disable offenses`, which removes `/offend`.
+
+To stop the LiteBans commands as well, add `/hd disable punishments`. That stops every punishment
+feature on the server, including Heimdall's own bans and mutes if the guild uses **Heimdall runs bans**.
+Do this on every server and proxy that runs the plugin.
 
 ### Account linking
 
