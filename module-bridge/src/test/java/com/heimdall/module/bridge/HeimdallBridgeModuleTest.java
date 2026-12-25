@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.heimdall.core.concurrent.HeimdallExecutors;
 import com.heimdall.core.config.ServerRole;
 import com.heimdall.core.json.Payload;
+import com.heimdall.core.log.LogLevel;
 import com.heimdall.core.log.RecordingLogger;
 import com.heimdall.core.module.ModuleEnvironment;
 import com.heimdall.core.module.ModuleManager;
@@ -414,6 +415,22 @@ class HeimdallBridgeModuleTest {
             assertFalse(HeimdallBridgeModule.defaultRelayChat(ServerRole.GATEKEEPER));
             assertTrue(HeimdallBridgeModule.defaultRelayChat(ServerRole.STANDALONE));
             assertTrue(HeimdallBridgeModule.defaultRelayChat(ServerRole.ENFORCER));
+        }
+
+        @Test
+        @DisplayName("the platform's note on when chat is relayed is logged once, and only if it is")
+        void relayNoteIsLoggedOnce() {
+            setUp(ServerRole.ENFORCER, relayChat(false));
+            platform.chatRelayNote = "chat is relayed at such a time";
+            enable();
+            assertFalse(logger.logged(LogLevel.INFO, "at such a time"));
+
+            applySettings(relayChat(true));
+            applySettings(relayChat(false));
+            applySettings(relayChat(true));
+
+            assertEquals(1, logger.at(LogLevel.INFO).stream()
+                    .filter(line -> line.message.contains("at such a time")).count());
         }
 
         @Test

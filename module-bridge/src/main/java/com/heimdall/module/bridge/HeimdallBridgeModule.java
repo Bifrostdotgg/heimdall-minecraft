@@ -592,6 +592,9 @@ public final class HeimdallBridgeModule implements HeimdallModule {
      */
     private final Object observerLock = new Object();
 
+    /** Whether the platform's note on when chat is relayed has been logged. Once per start. */
+    private boolean relayNoteLogged;
+
     /**
      * Guards what the bot was last told. Taken by {@link #reportInventory} alone, around the
      * compare-and-send, and never while calling the channel integration (which can reach the
@@ -866,6 +869,11 @@ public final class HeimdallBridgeModule implements HeimdallModule {
                         relayLine(message, channel);
                     }
                 });
+                String note = relayNoteLogged ? null : ctx.platform().chatRelayNote();
+                if (note != null) {
+                    relayNoteLogged = true;
+                    ctx.logger().info(note);
+                }
             } else if (!wanted && chatObserver != Registration.NONE) {
                 chatObserver.close();
                 chatObserver = Registration.NONE;

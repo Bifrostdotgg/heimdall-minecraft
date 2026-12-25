@@ -111,4 +111,15 @@ public interface PlatformFacade {
     default LinkDialogs linkDialogs() {
         return LinkDialogs.NONE;
     }
+
+    /**
+     * What an admin should be told, once, when this server starts relaying chat to Discord, or
+     * {@code null} for nothing.
+     *
+     * <p>A default method because only the Bukkit family has other plugins cancelling or rewriting
+     * the same chat event, and a local setting for when the relay happens.
+     */
+    default String chatRelayNote() {
+        return null;
+    }
 }

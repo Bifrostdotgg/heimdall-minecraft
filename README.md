@@ -327,15 +327,25 @@ own (a whole network's list takes the marks from the backends).
 **ChatControl channels** are honoured: only the channels ticked on a mapping are relayed. A proxy
 cannot tell channels apart, so let backends relay chat when ChatControl channels are on.
 
-**Other chat plugins.** A backend relays a line only after every other plugin has handled it: a
-cancelled line is not relayed, and a line a filter rewrote in the classic chat event is relayed as
-rewritten. Plugins that cancel every line and deliver it to a channel themselves, such as VentureChat,
-therefore relay nothing by default, because Heimdall cannot tell their public channel from a staff
-one. `relayChatEarly: true` in `bootstrap.yml` relays each line before other plugins handle it. That
-sends **every** channel's lines to Discord, private ones included, and unfiltered text, so use it only
-where all in-game chat may be public. It is ignored when ChatControl is installed. A plugin that
-limits who sees a line without cancelling it, as TownyChat does for town and nation chat, is not
-recognised as a channel: those lines are still relayed.
+**Other chat plugins.** A backend relays a line only after every other plugin has handled it, and
+says so in its log when the bridge starts. What that means in practice:
+
+- **A cancelled line is not relayed.** Plugins that cancel every line and deliver it to a channel
+  themselves, such as VentureChat, therefore relay **nothing** by default, because Heimdall cannot
+  tell their public channel from a staff one. A server that relied on the bridge with such a plugin
+  goes quiet in Discord when it updates to this behaviour, until `relayChatEarly` is on.
+- **A filter's rewrite is relayed only from the classic chat event.** On Paper, text a plugin
+  rewrites inside Paper's own `AsyncChatEvent` reaches Discord in its original form, as it stood
+  before that rewrite. If a filter there must also apply to Discord, have it cancel the line.
+- **On Paper, a classic chat event another plugin fires itself is not relayed.** Heimdall waits for
+  the Paper event that follows real chat, and none follows those.
+- A plugin that limits who sees a line without cancelling it, as TownyChat does for town and nation
+  chat, is not recognised as a channel: those lines are still relayed.
+
+`relayChatEarly: true` in `bootstrap.yml`, then `/hd reload`, relays each line before other plugins
+handle it. That sends **every** channel's lines to Discord, private ones included, and unfiltered
+text, so use it only where all in-game chat may be public. It is ignored when ChatControl is
+installed.
 
 ## Commands
 

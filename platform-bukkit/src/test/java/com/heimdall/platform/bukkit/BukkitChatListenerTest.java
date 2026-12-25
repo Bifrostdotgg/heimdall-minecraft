@@ -117,6 +117,15 @@ class BukkitChatListenerTest {
                 }, () -> relayEarly);
     }
 
+    @Test
+    @DisplayName("the start-up note names relayChatEarly and follows it")
+    void relayNoteNamesTheSetting() {
+        assertTrue(spigot().relayNote().contains("after other plugins"), spigot().relayNote());
+        assertTrue(spigot().relayNote().contains("relayChatEarly in bootstrap.yml"));
+        relayEarly = true;
+        assertTrue(spigot().relayNote().contains("before other plugins"), spigot().relayNote());
+    }
+
     /** A Spigot server: no AsyncChatEvent. */
     private BukkitChatListener spigot() {
         return listener(null);

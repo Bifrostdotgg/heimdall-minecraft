@@ -17,6 +17,7 @@ import com.heimdall.platform.common.Log4jConsoleTap;
 import java.nio.file.Path;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
@@ -47,6 +48,9 @@ final class BukkitPlatform implements PlatformFacade, AutoCloseable {
     private final BukkitItemImages itemImages;
     private final BukkitVanish vanish;
     private final LinkDialogs linkDialogs;
+
+    /** See {@link #chatRelayNote()}. */
+    private volatile Supplier<String> chatRelayNote;
 
     /**
      * Builds every collaborator, and cleans up after itself if one of them throws.
@@ -173,6 +177,17 @@ final class BukkitPlatform implements PlatformFacade, AutoCloseable {
      */
     ChatControlChannels chatControl() {
         return chatControl;
+    }
+
+    /** Set by the bootstrap once the chat listener exists, which is what knows the answer. */
+    void chatRelayNote(Supplier<String> note) {
+        this.chatRelayNote = note;
+    }
+
+    @Override
+    public String chatRelayNote() {
+        Supplier<String> note = chatRelayNote;
+        return note == null ? null : note.get();
     }
 
     /** The vanish integration, so the bootstrap can resolve it before anybody joins. */

@@ -573,4 +573,12 @@ public final class FakePlatform implements PlatformFacade {
             }
         };
     }
+
+    /** What {@link #chatRelayNote()} answers; {@code null} as on a proxy. */
+    public volatile String chatRelayNote;
+
+    @Override
+    public String chatRelayNote() {
+        return chatRelayNote;
+    }
 }

@@ -3435,7 +3435,9 @@ checks blocked or never saw, even if a later plugin un-cancels it.
 public channel and its staff channel look the same, so dropping is the safe answer.
 `relayChatEarly` in `bootstrap.yml` (default false) puts the relay back at `NORMAL` for a server where
 all chat may be public. It is ignored with ChatControl installed. It is local because it depends on
-which plugins one server runs. Neither proxy listener changes: both already run last.
+which plugins one server runs. The bridge logs one line at start that names the setting, since such a
+server otherwise goes quiet with nothing to say why. Neither proxy listener changes: both already run
+last.
 
 **The shadow-block rule stays ChatControl's.** Dropping a line whose audience is the sender alone is
 right for ChatControl, whose behaviour is known. Elsewhere a small audience also means ranged chat, or

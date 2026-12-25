@@ -476,6 +476,23 @@ final class BukkitChatListener implements Listener {
         current.remove();
     }
 
+    /**
+     * When this server relays a line, for the log line the bridge writes as it starts. A server
+     * whose chat plugin cancels every line relays nothing, and nothing else would say why. With
+     * ChatControl the setting is ignored and its channels are relayed, so there is nothing to say.
+     */
+    String relayNote() {
+        if (chatControlInstalled()) {
+            return null;
+        }
+        return relayEarly.getAsBoolean()
+                ? "chat is relayed to Discord before other plugins have handled each line, private "
+                        + "channels included (relayChatEarly: true in bootstrap.yml)"
+                : "chat is relayed to Discord after other plugins have handled each line, and a "
+                        + "line they cancel is not relayed; if your chat plugin cancels every line "
+                        + "and sends it itself, see relayChatEarly in bootstrap.yml";
+    }
+
     /** Whether relay waits for a later handler: always, unless the operator opted out of it. */
     private boolean deferRelay() {
         return chatControlInstalled() || !relayEarly.getAsBoolean();

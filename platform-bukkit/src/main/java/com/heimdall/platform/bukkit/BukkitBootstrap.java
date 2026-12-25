@@ -436,6 +436,7 @@ final class BukkitBootstrap {
         // above as well: it was made with the same listener.
         listen(chat);
         chatListener = chat;
+        platform.chatRelayNote(chat::relayNote);
         logger.debug(() -> "chat relay: Paper chat hook " + chat.modernState());
         listen(new BukkitCommandListener(logger, runtime.commandPipeline(), platform.messenger(),
                 BukkitCommandLabels.create(logger)));
