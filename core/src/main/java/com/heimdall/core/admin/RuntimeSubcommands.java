@@ -2,6 +2,7 @@ package com.heimdall.core.admin;
 
 import com.heimdall.core.command.CommandSource;
 import com.heimdall.core.config.BootstrapConfig;
+import com.heimdall.core.config.BootstrapUnreadableException;
 import com.heimdall.core.module.ModuleManager;
 import com.heimdall.core.module.ModuleState;
 import com.heimdall.core.text.Msg;
@@ -68,6 +69,10 @@ final class RuntimeSubcommands {
                 public void run() {
                     try {
                         source.sendMessage(Msg.legacy("§a" + context.runtime().reload()));
+                    } catch (BootstrapUnreadableException unreadable) {
+                        source.sendMessage(Msg.legacy("§cNot reloaded, this server keeps running on "
+                                + "the settings it had. " + unreadable.getMessage()
+                                + " Fix the file, then run §f/" + context.label() + " reload§c."));
                     } catch (RuntimeException failed) {
                         source.sendMessage(Msg.legacy("§cReload failed: " + failed));
                     }

@@ -2,6 +2,7 @@ package com.heimdall.core.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.heimdall.core.log.LogLevel;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -212,6 +214,101 @@ class BootstrapStoreTest {
     }
 
     @Test
+    @DisplayName("remote commands stay on only while every entry in the file plainly says true")
+    void remoteCommandsNeedAPlainTrue(@TempDir Path dir) throws IOException {
+        for (String on : new String[] {
+                "remoteCommands: true", "remoteCommands: yes  # was false", "remoteCommands: \"true\"",
+                "'remoteCommands' : on", "# remoteCommands: false", "debug: true # remoteCommands: false",
+                "remoteCommands: true\nremoteCommands: true"}) {
+            write(dir, "serverId: survival\n" + on + "\n");
+            assertTrue(storeIn(dir).load().remoteCommands(), on);
+            assertTrue(storeIn(dir).save(BootstrapConfig.defaults()).remoteCommands(), on);
+        }
+        for (String off : new String[] {
+                "remoteCommands: false", "remoteCommands: flase", "remoteCommands:",
+                "remoteCommands: \"false\"", "remotecommands: false", "remoteCommands: [true]",
+                "remoteCommands: false\nremoteCommands: true",
+                "remoteCommands: true\nremoteCommands: false",
+                "remoteCommands: true\n  false", "  remoteCommands:false"}) {
+            write(dir, "serverId: survival\n" + off + "\n");
+            assertFalse(storeIn(dir).load().remoteCommands(), off);
+            // From a config read before that edit, which still says true.
+            assertFalse(storeIn(dir).save(BootstrapConfig.defaults()).remoteCommands(), off);
+            assertTrue(read(dir).contains("remoteCommands: false"), read(dir));
+            assertFalse(storeIn(dir).load().remoteCommands(), off);
+
+            // And the owner gets it back with one edit of the file the save left.
+            write(dir, read(dir).replace("remoteCommands: false", "remoteCommands: true"));
+            assertTrue(storeIn(dir).load().remoteCommands(), off);
+        }
+    }
+
+    @Test
+    @DisplayName("a save over an unparsable file keeps the off it was carrying")
+    void saveOverAnUnparsableFileKeepsOff(@TempDir Path dir) throws IOException {
+        for (String broken : new String[] {
+                "serverId: survival\nremoteCommands:false\n",
+                "endpoint: [unclosed\nremoteCommands: false\n"}) {
+            write(dir, broken);
+            assertFalse(storeIn(dir).save(BootstrapConfig.defaults()).remoteCommands(), broken);
+            assertFalse(storeIn(dir).load().remoteCommands(), broken);
+        }
+
+        Files.write(dir.resolve("bootstrap.yml"),
+                "remoteCommands: false\n".getBytes(StandardCharsets.UTF_16));
+        assertFalse(storeIn(dir).save(BootstrapConfig.defaults()).remoteCommands());
+    }
+
+    @Test
+    @DisplayName("a console entry in disabledModules is honoured in any form and survives a save")
+    void consoleStaysDisabled(@TempDir Path dir) throws IOException {
+        for (String off : new String[] {
+                "disabledModules: console", "disabledModules: [bridge, console]",
+                "disabledModules: bridge, console", "disabledModules:\n  - console",
+                "disabledModules: Console", "disabledModules: console\ndisabledModules: ''"}) {
+            write(dir, "serverId: survival\n" + off + "\n");
+            assertTrue(modules(storeIn(dir).load()).contains("console"), off);
+            assertTrue(modules(storeIn(dir).save(BootstrapConfig.defaults())).contains("console"), off);
+            assertTrue(modules(storeIn(dir).load()).contains("console"), off);
+        }
+
+        BootstrapConfig released = storeIn(dir).save(BootstrapConfig.defaults(), true);
+        assertEquals("", released.disabledModules(), "/hd enable console is the save that may");
+        assertEquals("", storeIn(dir).load().disabledModules());
+
+        write(dir, "disabledModules: ''  # console\nserverId: x\n");
+        assertEquals("", storeIn(dir).load().disabledModules());
+    }
+
+    private static List<String> modules(BootstrapConfig config) {
+        return Arrays.asList(config.disabledModules().split(" "));
+    }
+
+    @Test
+    @DisplayName("read refuses a file it cannot use, and load falls back with both switches off")
+    void unusableFileIsRefused(@TempDir Path dir) throws IOException {
+        assertEquals(BootstrapConfig.defaults(), storeIn(dir).read(), "no file is a fresh install");
+        assertTrue(storeIn(dir).load().remoteCommands());
+
+        for (String unusable : new String[] {
+                "", "# only a comment\n", "just-a-string\n", "- a\n- b\n", "remoteCommands:false\n",
+                "token: top-secret\nendpoint: [unclosed\n"}) {
+            write(dir, unusable);
+            BootstrapStore store = storeIn(dir);
+            BootstrapUnreadableException refused =
+                    assertThrows(BootstrapUnreadableException.class, store::read, unusable);
+            assertTrue(refused.getMessage().contains("bootstrap.yml"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("top-secret"), refused.getMessage());
+            assertFalse(store.load().remoteCommands(), unusable);
+            assertEquals("console", store.load().disabledModules(), unusable);
+        }
+
+        Files.delete(dir.resolve("bootstrap.yml"));
+        Files.createDirectory(dir.resolve("bootstrap.yml"));
+        assertThrows(BootstrapUnreadableException.class, () -> storeIn(dir).read());
+    }
+
+    @Test
     @DisplayName("relayChatEarly is off unless the file says otherwise, and survives a save")
     void relayChatEarlyRoundTrips(@TempDir Path dir) throws IOException {
         BootstrapStore store = storeIn(dir);
@@ -325,10 +422,15 @@ class BootstrapStoreTest {
     }
 
     @Test
-    void emptyFileLoadsDefaults(@TempDir Path dir) throws IOException {
+    @DisplayName("an empty file is reported, once however often the boot loads it")
+    void emptyFileIsReported(@TempDir Path dir) throws IOException {
         write(dir, "# nothing but a comment\n");
+        BootstrapStore store = storeIn(dir);
 
-        assertEquals(BootstrapConfig.defaults(), storeIn(dir).load());
+        assertFalse(store.load().isConfigured());
+        assertFalse(store.load().isConfigured());
+
+        assertEquals(1, logger.at(LogLevel.SEVERE).size());
     }
 
     @Test
@@ -336,10 +438,10 @@ class BootstrapStoreTest {
     void scalarDocumentIsRejected(@TempDir Path dir) throws IOException {
         write(dir, "just-a-string\n");
 
-        assertEquals(BootstrapConfig.defaults(), storeIn(dir).load());
-        assertEquals(1, logger.at(LogLevel.WARN).size(),
+        assertFalse(storeIn(dir).load().isConfigured());
+        assertEquals(1, logger.at(LogLevel.SEVERE).size(),
                 "an operator whose config is the wrong shape has to be told which file");
-        assertTrue(logger.at(LogLevel.WARN).get(0).message.contains("bootstrap.yml"));
+        assertTrue(logger.at(LogLevel.SEVERE).get(0).message.contains("bootstrap.yml"));
     }
 
     @Test

@@ -148,6 +148,18 @@ cannot change either: `/hd disable console`, which also stops the console stream
 Whoever sends one is told it is disabled on this server. Every command is written to the server log,
 run or refused.
 
+Both switches fail closed. Leaving `remoteCommands` out of the file means on, but once it is there,
+anything other than a plain `true` counts as `false`: a typo, no value, a missing space after the
+colon (`remoteCommands:false`), or a second entry that disagrees. `console` in `disabledModules`
+counts in the same way wherever it appears. When the plugin saves the file for its own reasons, it
+keeps an "off" you have written there, even before you reload, and stops running commands at once.
+A `/hd reload` that cannot read the file changes nothing and says what is wrong. A server that
+**starts** on a file it cannot read runs as not set up, with both switches off, and they stay off
+through a later `/hd setup`.
+
+So only you turn it back on: make the file say `remoteCommands: true`, once, and run `/hd reload`
+(and `/hd enable console` if you used that switch).
+
 Neither switch covers the commands Heimdall's own features run: the punishment command of an
 `/offend` tier, and lifting a ban or mute in LiteBans when it is revoked in Heimdall.
 
@@ -505,7 +517,7 @@ updatesNotifyAdmins: true
 updatesCheckIntervalHours: 12     # minimum 1
 updatesAuto: ""                   # off | restart | empty | live, set by /hd autoupdate
 announcementsEnabled: true        # the signed announcement feed, see Updates
-remoteCommands: true              # false refuses console commands sent from the dashboard
+remoteCommands: true              # anything but true refuses console commands from the dashboard
 relayChatEarly: false             # relay chat before other plugins handle it, see Chat bridge
 disabledModules: ""               # set by /hd enable and /hd disable
 instanceFingerprint: "..."        # written by the plugin

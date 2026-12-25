@@ -534,7 +534,8 @@ public final class HeimdallRuntime implements AutoCloseable {
             binding.learnedRole(ServerRole.AUTO);
         }
         BootstrapConfig bound = binding.build();
-        bootstrapStore.save(bound);
+        // What was written, which is what the owner's file allowed: see BootstrapStore#save.
+        bound = bootstrapStore.save(bound);
         this.bootstrap = bound;
         this.guildId = bound.guildId();
         logger.setDebugEnabled(bound.debug());
@@ -576,8 +577,20 @@ public final class HeimdallRuntime implements AutoCloseable {
             throw new IllegalArgumentException("a config is required");
         }
         synchronized (reconfigureLock) {
-            bootstrapStore.save(updated);
-            this.bootstrap = updated;
+            adoptSaved(bootstrapStore.save(updated));
+        }
+    }
+
+    /**
+     * Runs on what a save wrote, which can be stricter than what was asked for: the owner may have
+     * switched console commands off in the file since it was last read. See
+     * {@link BootstrapStore#save(BootstrapConfig, boolean)}.
+     */
+    private void adoptSaved(BootstrapConfig saved) {
+        boolean modulesChanged = !saved.disabledModules().equals(bootstrap.disabledModules());
+        this.bootstrap = saved;
+        if (modulesChanged) {
+            modules.setLocallyDisabled(parseModuleIds(saved.disabledModules()));
         }
     }
 
@@ -620,13 +633,13 @@ public final class HeimdallRuntime implements AutoCloseable {
             }
             BootstrapConfig updated = bootstrap.toBuilder().learnedRole(next).build();
             try {
-                bootstrapStore.save(updated);
+                updated = bootstrapStore.save(updated);
             } catch (IOException | RuntimeException notPersisted) {
                 logger.warn("could not record the role learned from the bot in "
                         + bootstrapStore.file() + "; set role: in it yourself: " + notPersisted);
                 return;
             }
-            this.bootstrap = updated;
+            adoptSaved(updated);
             if (next == ServerRole.STANDALONE) {
                 logger.warn("the bot reports no Heimdall proxy registered for this server's "
                         + "guild. As an enforcer this server leaves IP, country and subnet bans, "
@@ -699,10 +712,11 @@ public final class HeimdallRuntime implements AutoCloseable {
             }
             BootstrapConfig updated =
                     bootstrap.toBuilder().disabledModules(String.join(" ", current)).build();
-            bootstrapStore.save(updated);
-            this.bootstrap = updated;
-            modules.setLocallyDisabled(current);
-            return current;
+            boolean consoleReleased = !disabled && CONSOLE_MODULE_ID.equals(moduleId.trim());
+            this.bootstrap = bootstrapStore.save(updated, consoleReleased);
+            Set<String> saved = parseModuleIds(bootstrap.disabledModules());
+            modules.setLocallyDisabled(saved);
+            return saved;
         }
     }
 
@@ -717,8 +731,10 @@ public final class HeimdallRuntime implements AutoCloseable {
      *
      * <p>Only the two local switches. The dashboard's own console toggle controls the log stream,
      * and a guild that has that off can still be using the command box.
+     *
+     * <p>Package-private so a test can ask without a bot.
      */
-    private String remoteCommandRefusal() {
+    String remoteCommandRefusal() {
         if (!bootstrap.remoteCommands()) {
             return "remoteCommands is off in bootstrap.yml";
         }
@@ -767,6 +783,8 @@ public final class HeimdallRuntime implements AutoCloseable {
      * reload on a working server is a reconnect rather than a re-authentication.
      *
      * @return a short line describing what it did, for the command that asked
+     * @throws com.heimdall.core.config.BootstrapUnreadableException if the file is there but cannot
+     *     be read, in which case nothing has changed and the running configuration stays in force
      */
     public String reload() {
         synchronized (reconfigureLock) {
@@ -778,7 +796,7 @@ public final class HeimdallRuntime implements AutoCloseable {
         if (closed) {
             return "this server is shutting down";
         }
-        BootstrapConfig onDisk = bootstrapStore.load();
+        BootstrapConfig onDisk = bootstrapStore.read();
         boolean credentialsChanged = !onDisk.endpoint().equals(bootstrap.endpoint())
                 || !onDisk.token().equals(bootstrap.token())
                 || !onDisk.tokenId().equals(bootstrap.tokenId())
@@ -921,12 +939,12 @@ public final class HeimdallRuntime implements AutoCloseable {
         BootstrapConfig updated =
                 bootstrap.toBuilder().instanceFingerprint(fingerprint.value()).build();
         try {
-            bootstrapStore.save(updated);
+            updated = bootstrapStore.save(updated);
         } catch (IOException | RuntimeException notPersisted) {
             logger.warn("could not record this instance in " + bootstrapStore.file()
                     + "; the identity check will bind again on the next boot: " + notPersisted);
         }
-        this.bootstrap = updated;
+        adoptSaved(updated);
     }
 
     /**
@@ -949,8 +967,8 @@ public final class HeimdallRuntime implements AutoCloseable {
             boolean wasBlocked = identity != null && identity.blocksTunnel();
             BootstrapConfig updated =
                     bootstrap.toBuilder().instanceFingerprint(fingerprint.value()).build();
-            bootstrapStore.save(updated);
-            this.bootstrap = updated;
+            updated = bootstrapStore.save(updated);
+            adoptSaved(updated);
             logger.info("bound server identity " + shortServerId(updated.serverId())
                     + " to this instance: " + fingerprint.value());
 
@@ -998,8 +1016,8 @@ public final class HeimdallRuntime implements AutoCloseable {
                     .instanceFingerprint("")
                     .learnedRole(ServerRole.AUTO)
                     .build();
-            bootstrapStore.save(cleared);
-            this.bootstrap = cleared;
+            cleared = bootstrapStore.save(cleared);
+            adoptSaved(cleared);
             this.guildId = "";
 
             GuildDiscovery previous = guildDiscovery;
@@ -1146,9 +1164,7 @@ public final class HeimdallRuntime implements AutoCloseable {
                 // Learned in the guild this server was wrongly talking to, so not evidence here.
                 next.learnedRole(ServerRole.AUTO);
             }
-            BootstrapConfig persisted = next.build();
-            bootstrapStore.save(persisted);
-            bootstrap = persisted;
+            adoptSaved(bootstrapStore.save(next.build()));
         } catch (IOException | RuntimeException notPersisted) {
             logger.warn("could not cache the resolved guild in " + bootstrapStore.file()
                     + "; this server will ask again on its next boot: " + notPersisted);

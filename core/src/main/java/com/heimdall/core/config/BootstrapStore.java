@@ -4,7 +4,6 @@ import com.heimdall.core.log.HeimdallLogger;
 import com.heimdall.core.util.AtomicFiles;
 import com.heimdall.core.util.Strings;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,12 +11,15 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.Mark;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
 
 /**
  * Reads and writes {@code bootstrap.yml}.
@@ -37,8 +39,10 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  *       means a server that cannot find the bot at all on its next boot.
  * </ul>
  *
- * <p>A malformed file is reported and treated as absent rather than thrown: the plugin has to boot
- * far enough to tell an operator what is wrong with their config.
+ * <p>A file that is there but cannot be read is not the same as no file. {@link #read()} refuses it,
+ * so a reload can keep what is running. {@link #load()}, for boot, reports it and falls back to a
+ * restricted configuration rather than throwing: the plugin has to start far enough to tell an
+ * operator what is wrong with their config.
  *
  * <p><strong>Comments in a hand-edited file are lost on save</strong>, because SnakeYAML discards
  * them at parse time. The justification this used to carry — "saves come from the setup flow, which
@@ -136,8 +140,14 @@ public final class BootstrapStore {
             KEY_DISABLED_MODULES,
             KEY_INSTANCE_FINGERPRINT, KEY_LEARNED_ROLE, KEY_GUILD_ID_CACHE, LEGACY_KEY_GUILD_ID));
 
+    /** {@code module-console}'s id. Spelled here because core does not depend on the modules. */
+    private static final String CONSOLE_MODULE_ID = "console";
+
     private final HeimdallLogger logger;
     private final Path file;
+
+    /** The last failure {@link #load()} logged, so one broken file is one error per boot. */
+    private String loggedFailure;
 
     public BootstrapStore(HeimdallLogger logger, Path file) {
         if (logger == null || file == null) {
@@ -158,25 +168,70 @@ public final class BootstrapStore {
     }
 
     /**
-     * Reads the file, filling in defaults for anything missing.
+     * Reads the file for a boot, which has to end with some configuration.
      *
-     * <p>Never throws. A missing, empty, unreadable or malformed file yields {@link
-     * BootstrapConfig#defaults()}; the latter two are logged.
+     * <p>Never throws. No file is a fresh install and yields {@link BootstrapConfig#defaults()}. A
+     * file that {@link #read()} refuses is logged once and yields {@link #restricted()}.
      */
     public synchronized BootstrapConfig load() {
-        if (!exists()) {
+        try {
+            BootstrapConfig config = read();
+            loggedFailure = null;
+            return config;
+        } catch (BootstrapUnreadableException unreadable) {
+            // The platform and the runtime each load during one boot; the second adds nothing.
+            if (!unreadable.getMessage().equals(loggedFailure)) {
+                loggedFailure = unreadable.getMessage();
+                logger.error(unreadable.getMessage() + " Starting as a server that is not set up, "
+                        + "with console commands from the dashboard refused. Fix the file and "
+                        + "reload or restart.", unreadable.getCause());
+            }
+            return restricted();
+        }
+    }
+
+    /**
+     * What a server runs on when its file is there and says nothing readable: the defaults, with
+     * both switches over dashboard console commands off, since the file may have said so.
+     *
+     * <p>No other module is switched off. The rest of them protect the server (a cached ban list, a
+     * whitelist), and turning those off would open it rather than restrict it.
+     */
+    private static BootstrapConfig restricted() {
+        return BootstrapConfig.builder()
+                .remoteCommands(false)
+                .disabledModules(CONSOLE_MODULE_ID)
+                .build();
+    }
+
+    /**
+     * Reads the file, filling in defaults for any setting it does not mention.
+     *
+     * <p>No file yields {@link BootstrapConfig#defaults()}.
+     *
+     * @throws BootstrapUnreadableException if the file is there but cannot be opened or parsed, is
+     *     empty, or is not a set of keys and values. A caller that already has a configuration
+     *     keeps it.
+     */
+    public synchronized BootstrapConfig read() {
+        if (Files.notExists(file)) {
             return BootstrapConfig.defaults();
         }
 
+        String text;
         Map<String, Object> raw;
         try {
-            raw = readYaml();
+            text = readText();
+            raw = parse(text);
         } catch (IOException e) {
-            logger.error("Could not read " + file + " — treating this server as unconfigured", e);
-            return BootstrapConfig.defaults();
+            throw new BootstrapUnreadableException("Could not read " + file + ": " + e + ".", e);
         } catch (RuntimeException e) {
-            logger.error("Could not parse " + file + " — treating this server as unconfigured", e);
-            return BootstrapConfig.defaults();
+            throw new BootstrapUnreadableException(
+                    "Could not parse " + file + ": " + parseProblem(e) + ".", null);
+        }
+        if (raw == null) {
+            throw new BootstrapUnreadableException(
+                    file + " is empty or does not contain \"key: value\" settings.", null);
         }
 
         BootstrapConfig.Builder builder = BootstrapConfig.builder();
@@ -220,13 +275,12 @@ public final class BootstrapStore {
             } else if (KEY_ANNOUNCEMENTS.equals(key)) {
                 builder.announcementsEnabled(asBooleanOr(value, true));
             } else if (KEY_REMOTE_COMMANDS.equals(key)) {
-                // Unlike the switches above, a value nobody can read means off: whoever typed one
-                // here was restricting the server, and a typo must not leave it open.
-                builder.remoteCommands(asBooleanOr(value, value == null));
+                // Decided below, from the text as well as the parsed value.
+                continue;
             } else if (KEY_RELAY_CHAT_EARLY.equals(key)) {
                 builder.relayChatEarly(asBoolean(value));
             } else if (KEY_DISABLED_MODULES.equals(key)) {
-                builder.disabledModules(asString(value));
+                builder.disabledModules(asModuleIds(value));
             } else if (KEY_INSTANCE_FINGERPRINT.equals(key)) {
                 builder.instanceFingerprint(asString(value));
             } else if (KEY_LEARNED_ROLE.equals(key)) {
@@ -239,7 +293,65 @@ public final class BootstrapStore {
                 builder.guildId(asString(value));
             }
         }
-        return builder.build();
+        boolean allowed = allowsRemoteCommands(text, raw);
+        if (!allowed && !Boolean.FALSE.equals(raw.get(KEY_REMOTE_COMMANDS))) {
+            // Off for a reason the owner may not see by looking: a typo, or a second entry.
+            warnRemoteCommandsOff(text);
+        }
+        builder.remoteCommands(allowed);
+        BootstrapConfig config = builder.build();
+        return disablesConsole(text, raw) ? withConsoleDisabled(config) : config;
+    }
+
+    /**
+     * Whether nothing in the file argues against dashboard console commands.
+     *
+     * <p>No {@code remoteCommands} entry means on, as it did before the key existed. Any entry has
+     * to say so plainly: an unreadable or blank value, a missing space after the colon, or a second
+     * entry that disagrees all mean off, because whoever wrote one was restricting the server.
+     */
+    private boolean allowsRemoteCommands(String text, Map<String, Object> raw) {
+        // UTF-16 text decodes to letters separated by NULs. What it says cannot be searched for.
+        if (text.indexOf('\0') >= 0) {
+            return false;
+        }
+        if (raw != null && raw.containsKey(KEY_REMOTE_COMMANDS)
+                && !asBooleanOr(raw.get(KEY_REMOTE_COMMANDS), false)) {
+            return false;
+        }
+        return OwnerSwitches.remoteCommandsOffLines(text).isEmpty();
+    }
+
+    private void warnRemoteCommandsOff(String text) {
+        List<Integer> lines = OwnerSwitches.remoteCommandsOffLines(text);
+        logger.warn(KEY_REMOTE_COMMANDS + " in " + file + " does not plainly say true"
+                + (lines.isEmpty() ? "" : " (line " + lines.toString().replaceAll("[\\[\\]]", "") + ")")
+                + ", so console commands from the dashboard are refused. To allow them, leave one "
+                + "entry there, " + KEY_REMOTE_COMMANDS + ": true, and reload.");
+    }
+
+    private static boolean disablesConsole(String text, Map<String, Object> raw) {
+        return text.indexOf('\0') >= 0
+                || OwnerSwitches.disablesConsole(text)
+                || (raw != null
+                        && OwnerSwitches.namesConsole(asModuleIds(raw.get(KEY_DISABLED_MODULES))));
+    }
+
+    private static BootstrapConfig withConsoleDisabled(BootstrapConfig config) {
+        if (Arrays.asList(config.disabledModules().split("\\s+")).contains(CONSOLE_MODULE_ID)) {
+            return config;
+        }
+        return config.toBuilder()
+                .disabledModules((config.disabledModules() + " " + CONSOLE_MODULE_ID).trim())
+                .build();
+    }
+
+    /**
+     * {@link #save(BootstrapConfig, boolean)} for every caller that is not switching the console
+     * module back on.
+     */
+    public BootstrapConfig save(BootstrapConfig config) throws IOException {
+        return save(config, false);
     }
 
     /**
@@ -252,14 +364,44 @@ public final class BootstrapStore {
      * otherwise silently delete a newer version's settings, and the tell would be a config file
      * that quietly lost a field on downgrade.
      *
+     * <p><strong>A save never turns dashboard console commands on by itself.</strong> Most saves are
+     * the plugin recording something of its own, from a config read before the owner last edited the
+     * file. If the file on disk now says off, by either switch, that is what gets written and what
+     * is returned, and the caller has to run on the returned config.
+     *
      * <p>Synchronized with {@link #load()}, so two threads cannot interleave a read-modify-write of
      * the same file.
      *
-     * @throws IOException if the file could not be read back or written
+     * @param consoleReleased whether an admin has just switched the console module back on here,
+     *     which is the one save that may drop it from {@code disabledModules}
+     * @return the config as written
+     * @throws IOException if the file could not be written
      */
-    public synchronized void save(BootstrapConfig config) throws IOException {
-        if (config == null) {
+    public synchronized BootstrapConfig save(BootstrapConfig requested, boolean consoleReleased)
+            throws IOException {
+        if (requested == null) {
             throw new IllegalArgumentException("config is required");
+        }
+        String text = "";
+        Map<String, Object> raw = null;
+        BootstrapConfig config = requested;
+        if (!Files.notExists(file)) {
+            boolean read = false;
+            try {
+                text = readText();
+                read = true;
+                raw = parse(text);
+            } catch (IOException | RuntimeException e) {
+                logger.warn("Could not " + (read ? "parse " : "read ") + file + " before saving; any "
+                        + "unknown keys in it will be lost: " + (read ? parseProblem(e) : e));
+            }
+            if (config.remoteCommands() && !(read && allowsRemoteCommands(text, raw))) {
+                config = config.toBuilder().remoteCommands(false).build();
+                warnRemoteCommandsOff(text);
+            }
+            if (!consoleReleased && (!read || disablesConsole(text, raw))) {
+                config = withConsoleDisabled(config);
+            }
         }
         Map<String, Object> document = new LinkedHashMap<String, Object>();
         document.put(KEY_ENDPOINT, config.endpoint());
@@ -304,39 +446,31 @@ public final class BootstrapStore {
             document.put(KEY_LEARNED_ROLE, config.learnedRole().wireName());
         }
         document.put(KEY_GUILD_ID_CACHE, config.guildId());
-        document.putAll(unknownKeys());
+        document.putAll(unknownKeys(raw));
 
         AtomicFiles.writeUtf8(file, dumper().dump(document));
-        logger.debug(() -> "Wrote " + file + " (" + config + ")");
+        final BootstrapConfig written = config;
+        logger.debug(() -> "Wrote " + file + " (" + written + ")");
+        return written;
     }
 
     /**
      * The keys currently in the file that this version does not interpret.
      *
-     * <p>Read fresh on every save. A file that cannot be read or parsed yields none — the same
-     * tolerance {@link #load()} applies, since refusing to save because the <em>old</em> file was
-     * corrupt would leave the server unable to complete setup.
+     * <p>Given what was read for this very save. A file that could not be read or parsed yields
+     * none: refusing to save because the <em>old</em> file was corrupt would leave the server unable
+     * to complete setup.
      */
-    private Map<String, Object> unknownKeys() {
-        if (!exists()) {
+    private Map<String, Object> unknownKeys(Map<String, Object> raw) {
+        if (raw == null) {
             return Collections.emptyMap();
         }
-        Map<String, Object> raw;
-        try {
-            raw = readYaml();
-        } catch (IOException e) {
-            logger.warn("Could not re-read " + file + " before saving; any unknown keys in it will "
-                    + "be lost: " + e.getMessage());
-            return Collections.emptyMap();
-        } catch (RuntimeException e) {
-            logger.warn("Could not parse " + file + " before saving; any unknown keys in it will "
-                    + "be lost: " + e.getMessage());
-            return Collections.emptyMap();
-        }
-
         Map<String, Object> unknown = new LinkedHashMap<String, Object>();
         for (Map.Entry<String, Object> entry : raw.entrySet()) {
-            if (!KNOWN_KEYS.contains(entry.getKey())) {
+            // A differently capitalised remoteCommands has been honoured above. Kept, it would go on
+            // overruling the real key after the owner sets that back to true.
+            if (!KNOWN_KEYS.contains(entry.getKey())
+                    && !KEY_REMOTE_COMMANDS.equalsIgnoreCase(entry.getKey())) {
                 unknown.put(entry.getKey(), entry.getValue());
             }
         }
@@ -347,26 +481,37 @@ public final class BootstrapStore {
         return unknown;
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> readYaml() throws IOException {
-        try (InputStream in = Files.newInputStream(file)) {
-            Object loaded = loader().load(new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
-            if (loaded == null) {
-                // An empty or all-comments file: legal YAML, no content.
-                return new LinkedHashMap<String, Object>();
-            }
-            if (!(loaded instanceof Map)) {
-                logger.warn(file + " does not contain a YAML mapping — ignoring its contents");
-                return new LinkedHashMap<String, Object>();
-            }
-            Map<String, Object> result = new LinkedHashMap<String, Object>();
-            for (Map.Entry<Object, Object> entry : ((Map<Object, Object>) loaded).entrySet()) {
-                if (entry.getKey() != null) {
-                    result.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
-            }
-            return result;
+    private String readText() throws IOException {
+        String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
+    /** The document's top-level keys, or {@code null} when it is empty or not a mapping. */
+    private static Map<String, Object> parse(String text) {
+        Object loaded = loader().load(text);
+        if (!(loaded instanceof Map)) {
+            return null;
         }
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) loaded).entrySet()) {
+            if (entry.getKey() != null) {
+                result.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * What is wrong and on which line, without SnakeYAML's own message: that quotes the lines
+     * around the problem, and in this file one of them is the token.
+     */
+    private static String parseProblem(Exception e) {
+        if (e instanceof MarkedYAMLException) {
+            MarkedYAMLException marked = (MarkedYAMLException) e;
+            Mark mark = marked.getProblemMark();
+            return marked.getProblem() + (mark == null ? "" : " at line " + (mark.getLine() + 1));
+        }
+        return "it is not valid YAML (" + e.getClass().getSimpleName() + ")";
     }
 
     /**
@@ -409,6 +554,11 @@ public final class BootstrapStore {
             return IdentityCheckPolicy.AUTO;
         }
         return parsed;
+    }
+
+    /** Space-separated ids, from that form or from the YAML list an owner may well write instead. */
+    private static String asModuleIds(Object value) {
+        return asString(value).replaceAll("[\\[\\],\\s]+", " ").trim();
     }
 
     private static String asString(Object value) {

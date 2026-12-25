@@ -103,6 +103,11 @@ public final class BootstrapConfig {
      * Whether a console command sent from the dashboard may run on this server. Default true; false
      * is the server owner's refusal. Local because it is a limit on what the bot may do here, so the
      * bot must not be able to lift it.
+     *
+     * <p>Fails closed. An entry in the file that does not plainly say true counts as false, so does
+     * a file that cannot be read at boot, and {@link BootstrapStore#save} never writes true over
+     * either. Turning it back on takes an edit of the file to {@code remoteCommands: true} and a
+     * reload.
      */
     private final boolean remoteCommands;
 

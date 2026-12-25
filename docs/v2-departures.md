@@ -1116,7 +1116,13 @@ Consequences worth stating, because they are what a future reader will want to r
   `bootstrap.yml`, and `/hd disable console`, because someone who switches the console module off on
   the server itself expects the dashboard to have no console there. Both live on the server, so the
   bot cannot lift them, and the reply says the command was refused rather than leaving the request to
-  time out. An unreadable `remoteCommands` value counts as off. The dashboard's own console toggle
+  time out. Both fail closed: any `remoteCommands` entry that is not plainly true counts as off, a
+  save keeps an "off" it finds on disk rather than writing the running value over it, a reload that
+  cannot read the file keeps what is running, and a boot that cannot read it starts with both
+  switches off. `BootstrapStore` reads the raw text as well as the parsed document for this, because
+  the parser keeps the last of two duplicate keys and rejects `remoteCommands:false` outright. A boot
+  on an unreadable file switches off no other module: the rest protect the server, so turning them
+  off would open it. The dashboard's own console toggle
   still controls only the stream, for the reason above. Every command is logged on the server, with
   the frame's optional `actor` when the bot sends one.
 - **They are subscribed before `start()`'s not-configured early return.** Subscriptions live on the

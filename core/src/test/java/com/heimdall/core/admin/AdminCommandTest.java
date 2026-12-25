@@ -691,6 +691,22 @@ class AdminCommandTest {
         }
     }
 
+    @Test
+    @DisplayName("a reload that cannot read bootstrap.yml says so and what to do")
+    void reloadOfAnUnreadableFile() throws Exception {
+        install();
+        BootstrapConfig before = runtime.bootstrap();
+        java.nio.file.Files.write(dataDir.resolve("bootstrap.yml"),
+                "endpoint: [unclosed\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        say("reload");
+        com.heimdall.core.testing.Await.until("the refusal",
+                () -> anyContains(new ArrayList<String>(admin.messageText()), "Not reloaded"));
+
+        assertTrue(anyContains(new ArrayList<String>(admin.messageText()), "bootstrap.yml"));
+        assertEquals(before, runtime.bootstrap());
+    }
+
     @Nested
     @DisplayName("debug")
     class Debug {
