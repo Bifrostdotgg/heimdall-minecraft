@@ -582,8 +582,11 @@ unit tests, the ArchUnit rules in `:conformance`, and `:app:verifyShadowJar`, wh
 for too-new bytecode, unrelocated dependencies and mismatched descriptors. `smoke/` boots the jar on
 real servers in Docker against `stub-bot/`, a fake bot that speaks the real wire contract.
 
-The version comes from `version` in `gradle.properties`. Releases are cut by pushing a `v*` tag,
-which builds the jar and creates the GitHub release. Do not create the release by hand first.
+The version comes from `version` in `gradle.properties`. Releases are cut by pushing a
+`v<major>.<minor>.<patch>[-prerelease]` tag on a commit that is already on `main`. The release
+workflow builds the jar, boots that same jar on the smoke matrix, and then creates the GitHub release
+from its `release` environment, which waits for a reviewer if the environment has one. Do not create
+the release by hand first.
 
 **Where things are.** The platform loads a shell (`shell-*`) that never changes at runtime. The
 shell loads `core`, the platform adapters (`platform-*`) and the feature modules (`module-*`) as one
