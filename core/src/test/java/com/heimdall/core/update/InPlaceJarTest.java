@@ -29,13 +29,35 @@ class InPlaceJarTest {
         Path plugins = Files.createDirectories(dir.resolve("plugins"));
         Path data = plugins.resolve("Heimdall");
         Path own = plugins.resolve("heimdall.jar");
-        Files.write(own, bytes("old"));
+        pluginJar(own, "3.0.3");
+        byte[] old = Files.readAllBytes(own);
         InPlaceJar.backupIfRunning(own, data, "3.0.3");
         Files.write(own, bytes("new"));
 
         assertTrue(InPlaceJar.restore(own, own, data, "3.0.3"));
-        assertArrayEquals(bytes("old"), Files.readAllBytes(own));
+        assertArrayEquals(old, Files.readAllBytes(own));
         assertTrue(Files.isRegularFile(data.resolve(InPlaceJar.PREVIOUS)));
+    }
+
+    @Test
+    @DisplayName("a backup whose version cannot be read is never put back")
+    void unreadableBackupIsNotRestored() throws Exception {
+        Path own = dir.resolve("heimdall.jar");
+        Path previous = dir.resolve("data").resolve(InPlaceJar.PREVIOUS);
+        Files.createDirectories(previous.getParent());
+        Files.write(own, bytes("new"));
+
+        Files.write(previous, bytes("not a jar"));
+        assertFalse(InPlaceJar.restore(own, own, dir.resolve("data"), "3.0.3"));
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(previous))) {
+            zip.putNextEntry(new ZipEntry("plugin.yml"));
+            zip.write(bytes("name: Heimdall\n"));
+            zip.closeEntry();
+        }
+        assertFalse(InPlaceJar.restore(own, own, dir.resolve("data"), "3.0.3"));
+
+        assertArrayEquals(bytes("new"), Files.readAllBytes(own));
+        assertTrue(Files.isRegularFile(previous));
     }
 
     @Test

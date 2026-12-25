@@ -59,9 +59,15 @@ public final class InPlaceJar {
         return true;
     }
 
+    /** Whether a jar says it is {@code version}. One with no readable version does not. */
+    private static boolean isVersion(Path jar, String version) {
+        String found = jarVersion(jar);
+        return found != null && Versions.normalize(found).equals(Versions.normalize(version));
+    }
+
     /**
-     * Whether a jar says it is some other version. One with no readable plugin.yml cannot be
-     * checked; every release jar has one, so that is only ever a test stand-in.
+     * Whether a jar says it is some other version. One with no readable version does not, so it is
+     * still copied: it is the jar about to be replaced, and an admin may want it back by hand.
      */
     private static boolean isAnotherVersion(Path jar, String version) {
         String found = jarVersion(jar);
@@ -106,7 +112,8 @@ public final class InPlaceJar {
      * </ul>
      *
      * @return whether the restart will load what the backup holds (or the untouched jar); false when
-     *     the running jar was replaced and there is no backup of {@code runningVersion} to restore
+     *     the running jar was replaced and there is no backup that says it is
+     *     {@code runningVersion} to restore
      */
     public static boolean restore(Path target, Path ownJar, Path dataDirectory, String runningVersion)
             throws IOException {
@@ -115,7 +122,7 @@ public final class InPlaceJar {
         }
         if (ownJar != null && sameFile(target, ownJar)) {
             Path previous = dataDirectory.resolve(PREVIOUS);
-            if (!Files.isRegularFile(previous) || isAnotherVersion(previous, runningVersion)) {
+            if (!Files.isRegularFile(previous) || !isVersion(previous, runningVersion)) {
                 return false;
             }
             replaceWithCopy(previous, ownJar);

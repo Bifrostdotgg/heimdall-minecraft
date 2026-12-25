@@ -36,10 +36,12 @@ import org.junit.jupiter.api.io.TempDir;
 class BungeeUpdateInstallerTest {
 
     private static final byte[] JAR = "PK the new release".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] OLD = "PK the running release".getBytes(StandardCharsets.UTF_8);
 
     @TempDir
     Path dir;
+
+    /** The running release. */
+    private byte[] old;
 
     private final RecordingLogger logger = new RecordingLogger(true);
     private JarServer server;
@@ -51,7 +53,8 @@ class BungeeUpdateInstallerTest {
     void setUp() throws Exception {
         server = new JarServer(JAR);
         Path plugins = Files.createDirectories(dir.resolve("plugins"));
-        ownJar = Files.write(plugins.resolve("Heimdall.jar"), OLD);
+        old = jarOf(BuildConstants.VERSION);
+        ownJar = Files.write(plugins.resolve("Heimdall.jar"), old);
         dataDirectory = Files.createDirectories(plugins.resolve("Heimdall"));
         final File jarFile = ownJar.toFile();
         Plugin plugin = new Plugin(null, null) {
@@ -89,7 +92,7 @@ class BungeeUpdateInstallerTest {
 
         assertEquals(1, server.requests(), "the refused bytes were fetched again");
         assertEquals(0, jarsInDataDirectory());
-        assertArrayEquals(OLD, Files.readAllBytes(ownJar));
+        assertArrayEquals(old, Files.readAllBytes(ownJar));
         assertFalse(logger.logged(LogLevel.WARN, "falling back"), logger.records().toString());
     }
 
@@ -114,7 +117,7 @@ class BungeeUpdateInstallerTest {
                 release("https://example.com/heimdall.jar", null), downloader));
 
         assertEquals(0, jarsInDataDirectory());
-        assertArrayEquals(OLD, Files.readAllBytes(ownJar));
+        assertArrayEquals(old, Files.readAllBytes(ownJar));
     }
 
     @Test
@@ -123,7 +126,7 @@ class BungeeUpdateInstallerTest {
         // A directory where the .part file would go: the write fails the way a locked or
         // read-only plugins directory does, with an ordinary IOException.
         Files.createDirectories(ownJar.resolveSibling("Heimdall.jar.part"));
-        Files.write(ownJar.resolveSibling("Heimdall.jar.part").resolve("keep"), OLD);
+        Files.write(ownJar.resolveSibling("Heimdall.jar.part").resolve("keep"), old);
         UpdateDownloader downloader = new UpdateDownloader(logger, JarServer.loopbackPolicy());
 
         InstallOutcome outcome = installer.install(
@@ -147,7 +150,7 @@ class BungeeUpdateInstallerTest {
                 release(server.url("/heimdall.jar"), wrong), downloader));
 
         assertTrue(installer.revert(ownJar));
-        assertArrayEquals(OLD, Files.readAllBytes(ownJar), "the undo restores what is running");
+        assertArrayEquals(old, Files.readAllBytes(ownJar), "the undo restores what is running");
     }
 
     @Test

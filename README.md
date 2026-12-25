@@ -506,8 +506,9 @@ command, and admins are reminded on join about once a week.
 The automatic path is stricter than `/hd update`: it never installs a pre-release, only takes a
 release that publishes a checksum, and waits 24 hours after a release is published (Bifrost can
 lift the wait for a security fix). A live swap that fails is not retried: the server goes on running
-the old version, the install for the next restart is undone (the proxies keep the previous jar as
-`backup/previous.jar` in the plugin folder), admins are told, and that version is skipped from then on.
+the old version, the install for the next restart is undone, admins are told, and that version is
+skipped from then on. On the proxies the undo puts back `backup/previous.jar` from the plugin folder,
+and only if that copy is the running version; if not, admins are told to check `plugins/`.
 Each server in a network updates on its own schedule; mixed versions work. Automatic updates run
 after the periodic check, so they need `updatesCheckEnabled: true` (the default).
 
@@ -536,9 +537,10 @@ feature, so the first start after upgrading to it has no earlier core to fall ba
 
 When there is no earlier core to run (a first install, or an update that changed the shell itself),
 the server refuses logins ("This server cannot check logins right now") rather than letting everyone
-in, and tells online admins. The jar an update replaces is kept as `backup/previous.jar` in the plugin
-folder, unless that jar is the one that would not start: then the copy from before it stays. To use
-it, stop the server, put it back in place of the installed jar in `plugins/`, and start again.
+in, and tells online admins. An update copies the jar it replaces to `backup/previous.jar` in the
+plugin folder, but only when that jar is the version that is running. When it is another version (for
+example it would not start and an earlier core runs instead), no copy is made, and a `previous.jar` that is already there stays as it is. To use it, stop the server, put it
+back in place of the installed jar in `plugins/`, and start again.
 You can also stage a working core and run `/hd swap`.
 
 ## Configuration
