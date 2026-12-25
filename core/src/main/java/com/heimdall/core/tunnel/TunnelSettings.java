@@ -43,6 +43,14 @@ public final class TunnelSettings {
     /** Default TCP connect deadline. */
     public static final int DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
+    /**
+     * Default limit on the TLS handshake and the upgrade response, once TCP has connected.
+     *
+     * <p>Above the ten seconds the gateway takes to answer 504 for a bot that is not responding, so
+     * that answer arrives and is logged rather than being cut off here.
+     */
+    public static final int DEFAULT_HANDSHAKE_TIMEOUT_MS = 20_000;
+
     /** The protocol version a v3 client declares in {@code identify}. */
     public static final int PROTOCOL_VERSION = 3;
 
@@ -57,6 +65,7 @@ public final class TunnelSettings {
     private final long negotiationTimeoutMs;
     private final long requestTimeoutMs;
     private final int connectTimeoutMs;
+    private final int handshakeTimeoutMs;
 
     private TunnelSettings(Builder builder) {
         this.endpoint = stripTrailingSlash(Strings.trimToEmpty(builder.endpoint));
@@ -73,6 +82,7 @@ public final class TunnelSettings {
         this.negotiationTimeoutMs = Math.max(1L, builder.negotiationTimeoutMs);
         this.requestTimeoutMs = Math.max(1L, builder.requestTimeoutMs);
         this.connectTimeoutMs = Math.max(1, builder.connectTimeoutMs);
+        this.handshakeTimeoutMs = Math.max(1, builder.handshakeTimeoutMs);
     }
 
     public static Builder builder() {
@@ -92,7 +102,8 @@ public final class TunnelSettings {
                 .heartbeatTimeoutMs(heartbeatTimeoutMs)
                 .negotiationTimeoutMs(negotiationTimeoutMs)
                 .requestTimeoutMs(requestTimeoutMs)
-                .connectTimeoutMs(connectTimeoutMs);
+                .connectTimeoutMs(connectTimeoutMs)
+                .handshakeTimeoutMs(handshakeTimeoutMs);
     }
 
     /** The bot's <em>HTTP</em> base URL, without a trailing slash. The ws URL is derived from it. */
@@ -156,6 +167,19 @@ public final class TunnelSettings {
         return connectTimeoutMs;
     }
 
+    /** How long the TLS handshake and the upgrade response may stay silent once TCP has connected. */
+    public int handshakeTimeoutMs() {
+        return handshakeTimeoutMs;
+    }
+
+    /**
+     * How long one attempt may take, from the dial to an open socket, before it is abandoned and
+     * the next one is scheduled.
+     */
+    public long attemptDeadlineMs() {
+        return (long) connectTimeoutMs + handshakeTimeoutMs;
+    }
+
     /** Whether there is enough here to attempt a connection at all. */
     public boolean isConfigured() {
         return Strings.isNotBlank(endpoint) && Strings.isNotBlank(guildId) && Strings.isNotBlank(apiKey);
@@ -175,6 +199,7 @@ public final class TunnelSettings {
                 + ", negotiationTimeoutMs=" + negotiationTimeoutMs
                 + ", requestTimeoutMs=" + requestTimeoutMs
                 + ", connectTimeoutMs=" + connectTimeoutMs
+                + ", handshakeTimeoutMs=" + handshakeTimeoutMs
                 + "}";
     }
 
@@ -200,6 +225,7 @@ public final class TunnelSettings {
         private long negotiationTimeoutMs = DEFAULT_NEGOTIATION_TIMEOUT_MS;
         private long requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
         private int connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+        private int handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS;
 
         private Builder() {
         }
@@ -256,6 +282,11 @@ public final class TunnelSettings {
 
         public Builder connectTimeoutMs(int value) {
             this.connectTimeoutMs = value;
+            return this;
+        }
+
+        public Builder handshakeTimeoutMs(int value) {
+            this.handshakeTimeoutMs = value;
             return this;
         }
 

@@ -553,6 +553,9 @@ public final class TunnelClient implements TunnelBus {
      * reconnect is cheap, and a half-dead socket that keeps failing sends is not.
      */
     private void abandonConnection(String reason) {
+        // Superseded from here on, not from the next dial: aborting a socket that is still
+        // connecting does not stop it, so it can open during the backoff and must be refused.
+        generation.incrementAndGet();
         TunnelSocket dead = detachSocket();
         heartbeat.stop();
         negotiator.onClosed();
@@ -589,10 +592,12 @@ public final class TunnelClient implements TunnelBus {
         TunnelSocket created = null;
         try {
             AtomicReference<TunnelSocket> self = new AtomicReference<TunnelSocket>();
-            created = socketFactory.create(url, new SocketCallbacks(attempt, self));
+            SocketCallbacks callbacks = new SocketCallbacks(attempt, self);
+            created = socketFactory.create(url, callbacks);
             self.set(created);
             socket = created;
             created.connect();
+            armAttemptDeadline(callbacks, current.attemptDeadlineMs());
         } catch (RuntimeException e) {
             logger.warn("tunnel connection failed: " + e);
             // The socket was published to the field before connect() was called — that ordering is
@@ -611,6 +616,30 @@ public final class TunnelClient implements TunnelBus {
                 }
             }
             scheduleReconnect();
+        }
+    }
+
+    /**
+     * Bounds an attempt that is still in progress, so that one which never reports either way is
+     * abandoned and replaced.
+     *
+     * <p>A peer that accepts the connection and then goes silent produces no callback, and the
+     * heartbeat only starts once the socket opens, so nothing else would end the wait. Not
+     * cancelled when the attempt settles: the task then finds that out for itself and does nothing.
+     */
+    private void armAttemptDeadline(final SocketCallbacks callbacks, final long deadlineMs) {
+        if (!callbacks.isPending()) {
+            return;
+        }
+        try {
+            wsScheduler.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    callbacks.onDeadline(deadlineMs);
+                }
+            }, deadlineMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            logger.debug("connect deadline not armed: the tunnel scheduler is shutting down");
         }
     }
 
@@ -712,6 +741,9 @@ public final class TunnelClient implements TunnelBus {
         private final long attempt;
         private final AtomicReference<TunnelSocket> self;
 
+        /** Claimed by whichever comes first, the socket opening or its deadline passing. */
+        private final AtomicBoolean settled = new AtomicBoolean();
+
         SocketCallbacks(long attempt, AtomicReference<TunnelSocket> self) {
             this.attempt = attempt;
             this.self = self;
@@ -719,7 +751,7 @@ public final class TunnelClient implements TunnelBus {
 
         @Override
         public void onOpen() {
-            if (isStale()) {
+            if (isStale() || !settled.compareAndSet(false, true)) {
                 // A socket from an attempt we have already moved past. Close it rather than leak
                 // it: nothing else holds a reference, so nothing else can.
                 TunnelSocket orphan = self.get();
@@ -766,6 +798,19 @@ public final class TunnelClient implements TunnelBus {
             }
             logger.info("tunnel disconnected: code=" + code + " reason=" + reason);
             connectionLost("tunnel disconnected");
+        }
+
+        /** Whether this is still the current attempt and has not opened yet. */
+        boolean isPending() {
+            return !isStale() && !settled.get();
+        }
+
+        void onDeadline(long deadlineMs) {
+            if (isStale() || !settled.compareAndSet(false, true)) {
+                return;
+            }
+            logger.warn("tunnel did not connect within " + deadlineMs + "ms; trying again");
+            connectionLost("tunnel connect timed out");
         }
 
         private void connectionLost(String reason) {

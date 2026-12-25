@@ -483,6 +483,62 @@ class TunnelClientInvariantsTest {
         assertEquals(1, ws.delaysMs().size(), "and a retry is scheduled");
     }
 
+    // ── An attempt that never reports ────────────────────────────────────────
+
+    @Test
+    @DisplayName("an attempt that reports nothing is aborted at its deadline and dialled again")
+    void aSilentAttemptIsAbandonedAndReplaced() {
+        sockets.hangOnConnect(true);
+        TunnelClient tunnel = manualClient();
+        tunnel.connect();
+        assertEquals(Collections.singletonList(Long.valueOf(30_000L)), ws.delaysMs(),
+                "10s for TCP plus 20s for the handshake");
+
+        ws.runPending();
+        assertTrue(sockets.first().wasAborted());
+        assertTrue(tunnel.hasArmedReconnect());
+
+        sockets.hangOnConnect(false);
+        ws.runPending();
+        assertEquals(2, sockets.createdCount());
+        assertTrue(tunnel.isConnected());
+    }
+
+    @Test
+    @DisplayName("an abandoned attempt that opens during the backoff is refused")
+    void anAbandonedAttemptThatOpensLateIsRefused() {
+        sockets.hangOnConnect(true);
+        TunnelClient tunnel = manualClient();
+        tunnel.connect();
+        ws.runPending();
+
+        FakeTunnelSocket late = sockets.first();
+        late.openLate();
+
+        assertFalse(late.isOpen(), "nothing else holds it, so it has to be closed here");
+        assertFalse(tunnel.isConnected());
+        assertEquals(0, late.countFramesOfType("identify"));
+        ws.runPending();
+        assertEquals(2, sockets.createdCount());
+        assertFalse(tunnel.isConnected(), "the second attempt has not opened yet");
+    }
+
+    @Test
+    @DisplayName("a deadline that fires after its attempt opened leaves the connection alone")
+    void theDeadlineDoesNothingOnceOpen() {
+        sockets.hangOnConnect(true);
+        TunnelClient tunnel = manualClient();
+        tunnel.connect();
+        sockets.first().openLate();
+        assertTrue(tunnel.isConnected());
+
+        ws.runPending();
+
+        assertTrue(tunnel.isConnected());
+        assertFalse(sockets.first().wasAborted());
+        assertEquals(1, sockets.createdCount());
+    }
+
     // ── Stale callbacks ──────────────────────────────────────────────────────
 
     @Test

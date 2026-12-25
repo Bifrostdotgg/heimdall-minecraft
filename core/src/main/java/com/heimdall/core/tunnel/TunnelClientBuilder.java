@@ -122,7 +122,8 @@ public final class TunnelClientBuilder {
             throw new IllegalArgumentException("settings are required");
         }
         if (socketFactory == null) {
-            socketFactory = new NvTunnelSocketFactory(settings.connectTimeoutMs());
+            socketFactory = new NvTunnelSocketFactory(
+                    settings.connectTimeoutMs(), settings.handshakeTimeoutMs());
         }
         return new TunnelClient(this);
     }

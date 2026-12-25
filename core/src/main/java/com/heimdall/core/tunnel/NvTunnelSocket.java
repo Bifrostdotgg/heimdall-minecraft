@@ -4,6 +4,9 @@ import com.neovisionaries.ws.client.WebSocket;
 import com.neovisionaries.ws.client.WebSocketAdapter;
 import com.neovisionaries.ws.client.WebSocketException;
 import com.neovisionaries.ws.client.WebSocketFrame;
+import com.neovisionaries.ws.client.WebSocketState;
+import java.net.Socket;
+import java.net.SocketException;
 import java.util.List;
 import java.util.Map;
 
@@ -70,6 +73,24 @@ final class NvTunnelSocket implements TunnelSocket {
     NvTunnelSocket(WebSocket socket, final TunnelSocketListener listener) {
         this.socket = socket;
         socket.addListener(new WebSocketAdapter() {
+
+            /**
+             * Lifts the handshake read timeout. An open tunnel may be quiet for longer than a
+             * handshake may, and judging that silence is the heartbeat's job.
+             *
+             * <p>Here rather than in {@code onConnected}: the library reports the state change
+             * before it starts its reading thread, and a timeout only applies to reads that begin
+             * after it is set.
+             */
+            @Override
+            public void onStateChanged(WebSocket ws, WebSocketState newState) throws SocketException {
+                if (newState == WebSocketState.OPEN) {
+                    Socket raw = ws.getSocket();
+                    if (raw != null) {
+                        raw.setSoTimeout(0);
+                    }
+                }
+            }
 
             @Override
             public void onConnected(WebSocket ws, Map<String, List<String>> headers) {

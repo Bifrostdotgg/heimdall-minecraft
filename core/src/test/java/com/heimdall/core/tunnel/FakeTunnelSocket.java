@@ -43,6 +43,7 @@ final class FakeTunnelSocket implements TunnelSocket {
     private volatile String closeReason = "";
     private volatile boolean connectFails;
     private volatile boolean connectThrows;
+    private volatile boolean connectHangs;
 
     FakeTunnelSocket(String url, TunnelSocketListener listener) {
         this.url = url;
@@ -67,8 +68,23 @@ final class FakeTunnelSocket implements TunnelSocket {
         return this;
     }
 
+    /** Makes {@link #connect()} report nothing at all, like a peer that accepts and goes silent. */
+    FakeTunnelSocket hangOnConnect() {
+        this.connectHangs = true;
+        return this;
+    }
+
+    /** Opens a socket whose {@link #connect()} hung, as a peer that finally answered would. */
+    void openLate() {
+        open.set(true);
+        listener.onOpen();
+    }
+
     @Override
     public void connect() {
+        if (connectHangs) {
+            return;
+        }
         if (connectThrows) {
             throw new IllegalStateException("connect() blew up (fake)");
         }

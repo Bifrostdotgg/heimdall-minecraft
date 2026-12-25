@@ -22,6 +22,7 @@ final class FakeTunnelSocketFactory implements TunnelSocketFactory {
     private final AtomicInteger failuresRemaining = new AtomicInteger();
     private volatile boolean throwOnCreate;
     private volatile boolean throwOnConnect;
+    private volatile boolean hangOnConnect;
 
     /** The next {@code count} attempts report a connect error instead of opening. */
     FakeTunnelSocketFactory failNextConnects(int count) {
@@ -47,6 +48,12 @@ final class FakeTunnelSocketFactory implements TunnelSocketFactory {
         return this;
     }
 
+    /** Sockets handed out while this is on never report anything from {@code connect()}. */
+    FakeTunnelSocketFactory hangOnConnect(boolean value) {
+        this.hangOnConnect = value;
+        return this;
+    }
+
     @Override
     public TunnelSocket create(String url, TunnelSocketListener listener) {
         if (throwOnCreate) {
@@ -55,6 +62,9 @@ final class FakeTunnelSocketFactory implements TunnelSocketFactory {
         FakeTunnelSocket socket = new FakeTunnelSocket(url, listener);
         if (throwOnConnect) {
             socket.throwOnConnect();
+        }
+        if (hangOnConnect) {
+            socket.hangOnConnect();
         }
         if (failuresRemaining.getAndUpdate(current -> current > 0 ? current - 1 : 0) > 0) {
             socket.failToConnect();

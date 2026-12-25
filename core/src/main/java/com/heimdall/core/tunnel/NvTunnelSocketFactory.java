@@ -30,10 +30,18 @@ public final class NvTunnelSocketFactory implements TunnelSocketFactory {
 
     private final WebSocketFactory factory;
 
-    public NvTunnelSocketFactory(int connectTimeoutMs) {
+    /**
+     * @param connectTimeoutMs the TCP connect limit
+     * @param handshakeTimeoutMs how long a read may block during the TLS handshake and the upgrade.
+     *     The library's connection timeout does not cover either, so without this a peer that
+     *     accepts and then says nothing holds the connecting thread forever. {@link NvTunnelSocket}
+     *     lifts it once the socket opens, where the heartbeat takes over.
+     */
+    public NvTunnelSocketFactory(int connectTimeoutMs, int handshakeTimeoutMs) {
         this.connectTimeoutMs = Math.max(1000, connectTimeoutMs);
         this.factory = new WebSocketFactory();
         this.factory.setConnectionTimeout(this.connectTimeoutMs);
+        this.factory.setSocketTimeout(Math.max(1, handshakeTimeoutMs));
     }
 
     /** The configured connect timeout, after clamping. */
