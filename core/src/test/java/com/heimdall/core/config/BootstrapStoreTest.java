@@ -267,19 +267,77 @@ class BootstrapStoreTest {
         for (String off : new String[] {
                 "disabledModules: console", "disabledModules: [bridge, console]",
                 "disabledModules: bridge, console", "disabledModules:\n  - console",
-                "disabledModules: Console", "disabledModules: console\ndisabledModules: ''"}) {
+                "disabledModules: Console", "disabledModules: console\ndisabledModules: ''",
+                "disabledModules:\n  - console\ndisabledModules: ''",
+                "disabledModules:\n- bridge\n\n# why\n- console\ndisabledModules: ''",
+                "DisabledModules:\n  - console", "\"disabledmodules\": console",
+                "disabledModules:\n  - console\ndebug true", "disabledModules: [\nconsole]\ndebug true",
+                "settings:\n  disabledModules:\n  - console", "x: {disabledModules: console}"}) {
             write(dir, "serverId: survival\n" + off + "\n");
             assertTrue(modules(storeIn(dir).load()).contains("console"), off);
             assertTrue(modules(storeIn(dir).save(BootstrapConfig.defaults())).contains("console"), off);
             assertTrue(modules(storeIn(dir).load()).contains("console"), off);
         }
 
+        write(dir, "serverId: survival\ndisabledModules: console\n");
         BootstrapConfig released = storeIn(dir).save(BootstrapConfig.defaults(), true);
         assertEquals("", released.disabledModules(), "/hd enable console is the save that may");
         assertEquals("", storeIn(dir).load().disabledModules());
 
         write(dir, "disabledModules: ''  # console\nserverId: x\n");
         assertEquals("", storeIn(dir).load().disabledModules());
+    }
+
+    @Test
+    @DisplayName("only the exact keys switch console commands off, not text that contains their names")
+    void unrelatedTextIsNotASwitch(@TempDir Path dir) throws IOException {
+        for (String unrelated : new String[] {
+                "disabledModulesNote: console is on", "disabledModules-note: console",
+                "myDisabledModules: console", "notes: disabledModules used to say console",
+                "disabledModules: bridge\nconsoleNote: console",
+                "disabledModules:\n  - bridge\nother:\n  - console",
+                "disabledModules: ''\nother: [console]",
+                "settings:\n  disabledModules: bridge\n  note: console",
+                "x: {disabledModules: bridge, note: console}",
+                "remoteCommandsNote: 'false'", "allowRemoteCommands: false",
+                "notes: |\n  remoteCommands is documented in the readme\n  see remoteCommands: false",
+                "notes: hello, remoteCommands false",
+                "notes: \"a, remoteCommands: false\"", "settings:\n  remoteCommands: true"}) {
+            write(dir, "serverId: survival\n" + unrelated + "\n");
+            logger.clear();
+            BootstrapConfig loaded = storeIn(dir).load();
+            assertTrue(loaded.remoteCommands(), unrelated);
+            assertFalse(modules(loaded).contains("console"), unrelated);
+            BootstrapConfig saved = storeIn(dir).save(loaded);
+            assertTrue(saved.remoteCommands(), unrelated);
+            assertFalse(modules(saved).contains("console"), unrelated);
+            assertTrue(logger.at(LogLevel.WARN).isEmpty(), logger.records().toString());
+        }
+    }
+
+    @Test
+    @DisplayName("an exact remoteCommands key in an unusual place or form is off, and the line is named")
+    void unusualFormsAreOffWithAWarning(@TempDir Path dir) throws IOException {
+        for (String unusual : new String[] {
+                "settings:\n  remoteCommands: false", "settings: {debug: true, remoteCommands: false}",
+                "x:\n- remoteCommands: no", "x:\n  remoteCommands false", "? remoteCommands\n: true",
+                "x: 1\n\u00a0remoteCommands: false",
+                // On as YAML reads it, but not plainly: refused until it is written as one plain entry.
+                "x: 1\nremoteCommands: !!bool true", "x: 1\n!!str remoteCommands: true"}) {
+            write(dir, "serverId: survival\n" + unusual + "\n");
+            assertOffAt(dir, unusual.startsWith("?") || unusual.startsWith("settings: {") ? 2 : 3);
+        }
+        write(dir, "{\"serverId\": \"survival\",\n \"remoteCommands\": true, \"debug\": true}\n");
+        assertOffAt(dir, 2);
+        write(dir, "{serverId: survival, remoteCommands: true}\n");
+        assertOffAt(dir, 1);
+    }
+
+    private void assertOffAt(Path dir, int line) throws IOException {
+        logger.clear();
+        assertFalse(storeIn(dir).load().remoteCommands(), read(dir));
+        assertTrue(logger.logged(LogLevel.WARN, "(line " + line + ")"),
+                read(dir) + logger.records());
     }
 
     private static List<String> modules(BootstrapConfig config) {

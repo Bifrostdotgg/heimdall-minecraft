@@ -150,8 +150,8 @@ run or refused.
 
 Both switches fail closed. Leaving `remoteCommands` out of the file means on, but once it is there,
 anything other than a plain `true` counts as `false`: a typo, no value, a missing space after the
-colon (`remoteCommands:false`), or a second entry that disagrees. `console` in `disabledModules`
-counts on any such line, and as a YAML list too. When the plugin saves the file for its own reasons, it
+colon (`remoteCommands:false`), a second entry that disagrees, or JSON style. The log names the line.
+`console` in `disabledModules` counts under any such key, and as a YAML list too. When the plugin saves the file for its own reasons, it
 keeps an "off" you have written there, even before you reload, and stops running commands at once.
 A `/hd reload` that cannot read the file changes nothing and says what is wrong. A server that
 **starts** on a file it cannot read runs as not set up, with both switches off, and they stay off

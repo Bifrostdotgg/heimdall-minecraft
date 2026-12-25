@@ -346,7 +346,7 @@ public final class BootstrapStore {
 
     private static boolean disablesConsole(String text, Map<String, Object> raw) {
         return text.indexOf('\0') >= 0
-                || OwnerSwitches.disablesConsole(text)
+                || !OwnerSwitches.consoleDisabledLines(text).isEmpty()
                 || (raw != null
                         && OwnerSwitches.namesConsole(asModuleIds(raw.get(KEY_DISABLED_MODULES))));
     }
