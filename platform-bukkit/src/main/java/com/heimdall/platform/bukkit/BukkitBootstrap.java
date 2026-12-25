@@ -27,6 +27,7 @@ import com.heimdall.platform.common.TunnelSpiService;
 import com.heimdall.shell.contract.ShellContext;
 import java.io.File;
 import java.util.Collections;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import org.bukkit.Bukkit;
 import org.bukkit.event.Event;
@@ -400,8 +401,8 @@ final class BukkitBootstrap {
         // (plugin.yml softdepends on it). A miss is looked for again within seconds. Departures D88, D92.
         platform.vanish().prepare();
         // Paper's AsyncChatEvent, looked up by name through the server's own loader: it fires after
-        // the legacy chat event, and on Paper that is where ChatControl does its work, so with
-        // ChatControl installed the untagged relay waits for it. Absent on Spigot. See D85.
+        // the legacy chat event, and plugins (ChatControl among them) do their work there, so on
+        // Paper the relay waits for it. Absent on Spigot. See D85.
         final BukkitChatListener chat = new BukkitChatListener(
                 logger, runtime.chatPipeline(), platform.messenger(), platform.chatControl(),
                 BukkitChatListener.ModernChat.detect(Bukkit.class.getClassLoader()),
@@ -409,6 +410,14 @@ final class BukkitBootstrap {
                     @Override
                     public int getAsInt() {
                         return Bukkit.getOnlinePlayers().size();
+                    }
+                },
+                new BooleanSupplier() {
+                    @Override
+                    public boolean getAsBoolean() {
+                        // Null once disabled: an async chat event can outlive the listener.
+                        HeimdallRuntime current = runtime;
+                        return current != null && current.bootstrap().relayChatEarly();
                     }
                 });
         // The Paper hook first, then the legacy handlers: a line arriving between the two (only

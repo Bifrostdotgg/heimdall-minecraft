@@ -77,6 +77,7 @@ public final class BootstrapStore {
     private static final String KEY_UPDATES_AUTO = "updatesAuto";
     private static final String KEY_ANNOUNCEMENTS = "announcementsEnabled";
     private static final String KEY_REMOTE_COMMANDS = "remoteCommands";
+    private static final String KEY_RELAY_CHAT_EARLY = "relayChatEarly";
     private static final String KEY_DISABLED_MODULES = "disabledModules";
 
     /**
@@ -131,7 +132,8 @@ public final class BootstrapStore {
             KEY_ENDPOINT, KEY_TOKEN_ID, KEY_TOKEN, KEY_SERVER_ID, KEY_ROLE, KEY_IDENTITY_CHECK,
             KEY_DEBUG, KEY_TIMEOUT_MS, KEY_RETRIES, KEY_RETRY_DELAY_MS,
             KEY_UPDATES_CHECK, KEY_UPDATES_NOTIFY, KEY_UPDATES_INTERVAL, KEY_UPDATES_RELEASE_REPO,
-            KEY_UPDATES_AUTO, KEY_ANNOUNCEMENTS, KEY_REMOTE_COMMANDS, KEY_DISABLED_MODULES,
+            KEY_UPDATES_AUTO, KEY_ANNOUNCEMENTS, KEY_REMOTE_COMMANDS, KEY_RELAY_CHAT_EARLY,
+            KEY_DISABLED_MODULES,
             KEY_INSTANCE_FINGERPRINT, KEY_LEARNED_ROLE, KEY_GUILD_ID_CACHE, LEGACY_KEY_GUILD_ID));
 
     private final HeimdallLogger logger;
@@ -221,6 +223,8 @@ public final class BootstrapStore {
                 // Unlike the switches above, a value nobody can read means off: whoever typed one
                 // here was restricting the server, and a typo must not leave it open.
                 builder.remoteCommands(asBooleanOr(value, value == null));
+            } else if (KEY_RELAY_CHAT_EARLY.equals(key)) {
+                builder.relayChatEarly(asBoolean(value));
             } else if (KEY_DISABLED_MODULES.equals(key)) {
                 builder.disabledModules(asString(value));
             } else if (KEY_INSTANCE_FINGERPRINT.equals(key)) {
@@ -287,6 +291,7 @@ public final class BootstrapStore {
         document.put(KEY_UPDATES_AUTO, config.updatesAuto());
         document.put(KEY_ANNOUNCEMENTS, Boolean.valueOf(config.announcementsEnabled()));
         document.put(KEY_REMOTE_COMMANDS, Boolean.valueOf(config.remoteCommands()));
+        document.put(KEY_RELAY_CHAT_EARLY, Boolean.valueOf(config.relayChatEarly()));
         document.put(KEY_DISABLED_MODULES, config.disabledModules());
         // The last known keys are the appendix the plugin maintains for itself: which instance
         // these credentials were bound to, any role learned from the bot, and the guild the token

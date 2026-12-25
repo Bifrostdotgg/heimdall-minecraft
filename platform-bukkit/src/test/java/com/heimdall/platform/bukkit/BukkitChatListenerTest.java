@@ -31,6 +31,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.AfterEach;
@@ -42,9 +43,8 @@ import org.mineacademy.chatcontrol.model.Channel;
 import org.mineacademy.chatcontrol.settings.Settings;
 
 /**
- * The legacy chat listener's shapes: unchanged without ChatControl; "check at NORMAL, relay later"
- * with it, where later is this event's MONITOR on Spigot and Paper's {@code AsyncChatEvent} on Paper.
- * Departure D85.
+ * The legacy chat listener's shapes: "check at NORMAL, relay later", where later is this event's MONITOR on Spigot and Paper's {@code AsyncChatEvent} on Paper.
+ * Departures D85 and D96.
  *
  * <p>The handlers are called directly, in Bukkit's order. {@link #fire} reproduces the one piece of
  * dispatch that matters here: NORMAL is {@code ignoreCancelled}, LOWEST and MONITOR are not.
@@ -59,6 +59,7 @@ class BukkitChatListenerTest {
     private volatile Plugin chatControl;
     private volatile ClassLoader loader = BukkitChatListenerTest.class.getClassLoader();
     private volatile int online = 2;
+    private volatile boolean relayEarly;
 
     private final Player steve = player("Steve");
     private final Player bystander = player("Bystander");
@@ -113,7 +114,7 @@ class BukkitChatListenerTest {
                     public int getAsInt() {
                         return online;
                     }
-                });
+                }, () -> relayEarly);
     }
 
     /** A Spigot server: no AsyncChatEvent. */
@@ -181,18 +182,102 @@ class BukkitChatListenerTest {
     class WithoutChatControl {
 
         @Test
-        @DisplayName("relayed once, at NORMAL, exactly as before")
-        void relaysAtNormal() {
+        @DisplayName("checked at NORMAL, relayed once at MONITOR")
+        void relaysAtMonitor() {
             BukkitChatListener listener = spigot();
+            AsyncPlayerChatEvent event = chat(steve, "hello");
+
+            listener.onChatStart(event);
+            listener.onChat(event);
+            assertTrue(relayed.isEmpty(), "a later plugin may still cancel or redirect the line");
+
+            listener.onChatRelay(event);
+            assertEquals(Collections.singletonList("hello"), relayedText());
+        }
+
+        @Test
+        @DisplayName("a line another plugin cancels after NORMAL is not relayed")
+        void cancelledAfterNormal() {
+            BukkitChatListener listener = spigot();
+            AsyncPlayerChatEvent event = chat(steve, "staff only");
+
+            listener.onChatStart(event);
+            listener.onChat(event);
+            event.setCancelled(true);
+            listener.onChatRelay(event);
+
+            assertTrue(relayed.isEmpty(), "the channel plugin delivers it to its own audience");
+        }
+
+        @Test
+        @DisplayName("a line rewritten after NORMAL is relayed as rewritten")
+        void rewrittenAfterNormal() {
+            BukkitChatListener listener = spigot();
+            AsyncPlayerChatEvent event = chat(steve, "a rude word");
+
+            listener.onChatStart(event);
+            listener.onChat(event);
+            event.setMessage("a **** word");
+            listener.onChatRelay(event);
+
+            assertEquals(Collections.singletonList("a **** word"), relayedText());
+        }
+
+        @Test
+        @DisplayName("a line the checks blocked stays off Discord even if a plugin un-cancels it")
+        void uncancelledAfterDeny() {
+            pipeline.register(message -> Verdict.deny(Component.text("you are muted")), 0, "test");
+            BukkitChatListener listener = spigot();
+            AsyncPlayerChatEvent event = chat(steve, "hello");
+
+            listener.onChatStart(event);
+            listener.onChat(event);
+            event.setCancelled(false);
+            listener.onChatRelay(event);
+
+            assertTrue(relayed.isEmpty());
+        }
+
+        @Test
+        @DisplayName("a small audience is not a shadow-block: ranged chat is still relayed")
+        void smallAudienceIsRelayed() {
+            online = 3;
+            fire(spigot(), chatTo(steve, "nobody nearby", steve));
+
+            BukkitChatListener paper = paper();
+            fire(paper, chatTo(steve, "nor here", steve));
+            paper.onModernChat(new FakePaperChatEvent(steve, steve));
+
+            assertEquals(Arrays.asList("nobody nearby", "nor here"), relayedText());
+        }
+
+        @Test
+        @DisplayName("relayChatEarly relays at NORMAL, once, whatever happens to the line later")
+        void earlyRelay() {
+            relayEarly = true;
+            BukkitChatListener listener = paper();
             AsyncPlayerChatEvent event = chat(steve, "hello");
 
             listener.onChatStart(event);
             listener.onChat(event);
             assertEquals(Collections.singletonList("hello"), relayedText(), "at NORMAL");
 
+            relayEarly = false;
             listener.onChatRelay(event);
-            assertEquals(Collections.singletonList("hello"), relayedText(),
-                    "and the MONITOR handler adds nothing, or every line would reach Discord twice");
+            listener.onModernChat(new FakePaperChatEvent(steve, steve, bystander));
+            assertEquals(1, relayed.size(), "a setting changed mid-line must not relay it twice");
+        }
+
+        @Test
+        @DisplayName("relayChatEarly is ignored with ChatControl installed")
+        void earlyRelayIgnoredWithChatControl() {
+            relayEarly = true;
+            withChatControl(Boolean.TRUE);
+            Channel.using(steve, true);
+
+            fire(spigot(), chat(steve, "staff stuff"));
+
+            assertTrue(relayed.isEmpty());
         }
 
         @Test
@@ -209,13 +294,40 @@ class BukkitChatListenerTest {
         }
 
         @Test
-        @DisplayName("on Paper too: relayed at NORMAL, and the AsyncChatEvent hook adds nothing")
+        @DisplayName("on Paper: relayed from AsyncChatEvent, and not when that is cancelled")
         void paperWithoutChatControl() {
             BukkitChatListener listener = paper();
             fire(listener, chat(steve, "hello"));
+            assertTrue(relayed.isEmpty(), "plugins on AsyncChatEvent have not run yet");
             listener.onModernChat(new FakePaperChatEvent(steve, steve, bystander));
-
             assertEquals(Collections.singletonList("hello"), relayedText());
+
+            fire(listener, chat(steve, "staff only"));
+            FakePaperChatEvent cancelled = new FakePaperChatEvent(steve, steve, bystander);
+            cancelled.setCancelled(true);
+            listener.onModernChat(cancelled);
+            assertEquals(1, relayed.size());
+        }
+
+        @Test
+        @DisplayName("an AsyncChatEvent without viewers() relays, except with ChatControl installed")
+        void modernEventWithoutViewers() {
+            BukkitChatListener listener =
+                    listener(BukkitChatListener.ModernChat.of(PlayerJoinEvent.class));
+            listener.installModern((type, executor) -> {
+            });
+            fire(listener, chat(steve, "hello"));
+            listener.onModernChat(new PlayerJoinEvent(steve, ""));
+            assertEquals(Collections.singletonList("hello"), relayedText());
+
+            withChatControl(Boolean.FALSE);
+            BukkitChatListener controlled =
+                    listener(BukkitChatListener.ModernChat.of(PlayerJoinEvent.class));
+            controlled.installModern((type, executor) -> {
+            });
+            fire(controlled, chat(steve, "unknowable"));
+            controlled.onModernChat(new PlayerJoinEvent(steve, ""));
+            assertEquals(1, relayed.size());
         }
     }
 
@@ -328,12 +440,13 @@ class BukkitChatListenerTest {
         @Test
         @DisplayName("the path is decided once per line: ChatControl appearing mid-line cannot double it")
         void decidedOncePerLine() {
+            relayEarly = true;
             BukkitChatListener listener = spigot();
             AsyncPlayerChatEvent event = chat(steve, "hello");
 
             listener.onChatStart(event);
             listener.onChat(event);
-            assertEquals(1, relayed.size(), "not installed at LOWEST, so relayed at NORMAL");
+            assertEquals(1, relayed.size(), "not installed at LOWEST, and relayChatEarly is on");
 
             withChatControl(Boolean.FALSE);
             listener.onChatRelay(event);

@@ -1863,8 +1863,8 @@ proxy is one room. ChatControl is reached reflectively from `:platform-bukkit`
 (`ChatControlChannels`), through its own class loader, because it is paid, unpublished, and not a
 dependency anything can compile against.
 
-**Where relay happens moved, and only when ChatControl is installed.** Without it the listener is
-unchanged. With it, `NORMAL` runs the checks only (`dispatch`), so a muted player is still blocked
+**Where relay happens moved.** 3.1 moved it only when ChatControl was installed; since then it
+applies to every backend (D96), and what follows describes the ChatControl half. `NORMAL` runs the checks only (`dispatch`), so a muted player is still blocked
 before anything is delivered, and relay happens later. Which path a line takes is decided once, at
 `LOWEST`, and carried to the later handlers in a per-thread state, so a ChatControl that becomes
 visible half-way through a line cannot make it relay twice.
@@ -3397,6 +3397,26 @@ server heals on the next call instead of leaving `isAvailable()` answering `true
 instance forever.
 
 ---
+### D96 - chat is relayed after other plugins have handled it, on every backend
+
+**Before:** without ChatControl (D85) the Bukkit chat listener checked and relayed each line in one
+handler at `NORMAL`. A plugin that works later could still cancel, rewrite or redirect the line, and
+Discord kept the original.
+**Now:** the two halves are always separate. `NORMAL` runs the checks, and the relay waits for `MONITOR` of
+the last chat event the server fires: the legacy one on Spigot, Paper's `AsyncChatEvent` where it
+exists, through the hand-off D85 describes. A cancelled line is not relayed. Neither is one the
+checks blocked or never saw, even if a later plugin un-cancels it.
+
+**A plugin that cancels every line and delivers it itself relays nothing.** From the outside its
+public channel and its staff channel look the same, so dropping is the safe answer.
+`relayChatEarly` in `bootstrap.yml` (default false) puts the relay back at `NORMAL` for a server where
+all chat may be public. It is ignored with ChatControl installed. It is local because it depends on
+which plugins one server runs. Neither proxy listener changes: both already run last.
+
+**The shadow-block rule stays ChatControl's.** Dropping a line whose audience is the sender alone is
+right for ChatControl, whose behaviour is known. Elsewhere a small audience also means ranged chat, or
+a plugin that empties the recipients and sends the line itself, and those lines were always relayed.
+Text rewritten in `AsyncChatEvent` is not seen either: its message is an Adventure component (D43).
 
 ## Seams named but not built
 

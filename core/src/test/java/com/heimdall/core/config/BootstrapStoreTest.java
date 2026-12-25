@@ -212,6 +212,19 @@ class BootstrapStoreTest {
     }
 
     @Test
+    @DisplayName("relayChatEarly is off unless the file says otherwise, and survives a save")
+    void relayChatEarlyRoundTrips(@TempDir Path dir) throws IOException {
+        BootstrapStore store = storeIn(dir);
+        BootstrapConfig defaults = BootstrapConfig.builder().serverId("survival").build();
+        assertFalse(defaults.relayChatEarly());
+        store.save(defaults);
+        assertTrue(read(dir).contains("relayChatEarly: false"), read(dir));
+
+        store.save(defaults.toBuilder().relayChatEarly(true).build());
+        assertTrue(storeIn(dir).load().relayChatEarly());
+    }
+
+    @Test
     @DisplayName("a hand-typed bare off is the off mode, not unset")
     void bareOffIsTheOffMode(@TempDir Path dir) throws IOException {
         write(dir, "serverId: survival\nupdatesAuto: off\n");

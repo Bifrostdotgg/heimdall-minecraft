@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -46,12 +47,17 @@ import org.bukkit.plugin.EventExecutor;
  * blocks; observers run only for messages that survived, because relaying something the server just
  * censored would put it in front of a wider audience than it started with.
  *
- * <h2>With ChatControl installed, checking and relaying happen at different times</h2>
+ * <h2>Checking and relaying happen at different times</h2>
  *
- * <p>Without ChatControl, all of the above happens in one handler, exactly as it always has. With
- * it, the NORMAL handler runs the checks only ({@link ChatPipeline#dispatch}): a muted player is
- * still blocked before anything is delivered, but nothing is relayed yet, because at NORMAL nobody
- * knows which audience the line is for, or whether ChatControl will let it through at all.
+ * <p>The NORMAL handler runs the checks only ({@link ChatPipeline#dispatch}): a muted player is
+ * blocked before anything is delivered, but nothing is relayed yet, because at NORMAL nobody knows
+ * whether a later plugin will cancel the line, rewrite it, or deliver it to one channel itself. The
+ * relay waits for MONITOR, skips a cancelled line, and sends the text as it finally stood. A plugin
+ * that cancels every line and delivers it itself is therefore not relayed at all, unless the
+ * operator turns on {@code relayChatEarly} in {@code bootstrap.yml}, which puts the relay back in
+ * the NORMAL handler. ChatControl overrides that setting: its channels are understood properly.
+ *
+ * <p>With ChatControl installed, more is known about each line:
  *
  * <ul>
  *   <li>A player who <strong>is</strong> using ChatControl channels is never relayed from here.
@@ -63,7 +69,10 @@ import org.bukkit.plugin.EventExecutor;
  *       logged once rather than per line.
  * </ul>
  *
- * <h2>Where ChatControl finishes: Spigot and Paper differ</h2>
+ * <h2>Where other plugins finish: Spigot and Paper differ</h2>
+ *
+ * <p>Any plugin can work in Paper's own chat event, which runs after this one. ChatControl is the
+ * one described here, and the hand-off below applies to every line, with or without it.
  *
  * <p>On Spigot ChatControl works in this same legacy event, so the untagged relay runs at this
  * event's MONITOR. On Paper it does <em>everything</em> (mutes, rules, the no-write checks, private
@@ -82,10 +91,10 @@ import org.bukkit.plugin.EventExecutor;
  * cancelled. The ThreadLocal is also reset at LOWEST, so nothing parked by an event that never
  * reached the second half can be picked up by a later one, and a parked line older than
  * {@link #PARK_TTL_NANOS} is discarded when next touched. A synthetic legacy chat event another
- * plugin fires on Paper is therefore never relayed untagged while ChatControl is installed: no
+ * plugin fires on Paper is therefore never relayed untagged while the relay is deferred: no
  * Paper event follows it.
  *
- * <p>On both, a line whose audience ChatControl shrank to the sender alone while other players are
+ * <p>With ChatControl, on both, a line whose audience ChatControl shrank to the sender alone while other players are
  * online is not relayed: that is how ChatControl shadow-blocks a line without cancelling it (only the
  * sender sees it). The check counts {@link Player}s in the recipients (Spigot) or the viewers
  * (Paper), and nothing else about them. A genuinely private line nobody else could see is dropped by
@@ -95,7 +104,7 @@ import org.bukkit.plugin.EventExecutor;
  *
  * <p>Whether a line takes the "relay at NORMAL" path or the "decide later" path is decided once, at
  * LOWEST, and carried in the same per-thread state. Deciding separately at NORMAL and MONITOR would
- * let a line relay twice if ChatControl became visible between the two.
+ * let a line relay twice if ChatControl became visible, or the setting changed, between the two.
  *
  * <p>Whether ChatControl is <em>installed</em> is the switch, not whether it is healthy: a broken
  * hook still moves relay out of the NORMAL handler, or a channelled server would leak exactly when
@@ -126,6 +135,7 @@ final class BukkitChatListener implements Listener {
     private final ChatControlChannels chatControl;
     private final ModernChat modern;
     private final IntSupplier onlineCount;
+    private final BooleanSupplier relayEarly;
 
     private volatile ModernState modernState;
 
@@ -156,6 +166,7 @@ final class BukkitChatListener implements Listener {
      * @param modern Paper's {@code AsyncChatEvent} as {@link ModernChat#detect} found it, or
      *     {@code null} where it does not exist
      * @param onlineCount how many players are online, for the shadow-block check
+     * @param relayEarly the {@code relayChatEarly} setting, read once per line
      */
     BukkitChatListener(
             HeimdallLogger logger,
@@ -163,13 +174,15 @@ final class BukkitChatListener implements Listener {
             BukkitMessenger messenger,
             ChatControlChannels chatControl,
             ModernChat modern,
-            IntSupplier onlineCount) {
+            IntSupplier onlineCount,
+            BooleanSupplier relayEarly) {
         this.logger = logger;
         this.pipeline = pipeline;
         this.messenger = messenger;
         this.chatControl = chatControl;
         this.modern = modern;
         this.onlineCount = onlineCount;
+        this.relayEarly = relayEarly;
         this.modernState = modern == null
                 ? ModernState.ABSENT
                 : (modern.usable() ? ModernState.PENDING : ModernState.FAILED);
@@ -178,10 +191,8 @@ final class BukkitChatListener implements Listener {
     /**
      * Registers the {@code AsyncChatEvent} MONITOR executor, where that event exists.
      *
-     * <p>Registered whether or not ChatControl is installed: it costs one ThreadLocal read per line
-     * when nothing is parked, and a ChatControl that appears later then needs nothing more. With the
-     * event present but unhookable, chat relay on a ChatControl server stays off rather than falling
-     * back to the legacy MONITOR, which is exactly the leak the hook exists to close.
+     * <p>With the event present but unhookable, chat relay stays off rather than falling back to the
+     * legacy MONITOR, which is exactly the leak the hook exists to close.
      */
     void installModern(ModernRegistrar registrar) {
         if (modernState != ModernState.PENDING) {
@@ -197,8 +208,8 @@ final class BukkitChatListener implements Listener {
             modernState = ModernState.HOOKED;
         } catch (Throwable failed) {
             modernState = ModernState.FAILED;
-            logger.error("could not listen to Paper's AsyncChatEvent; with ChatControl installed, "
-                    + "in-game chat will not be relayed to Discord on this server", failed);
+            logger.error("could not listen to Paper's AsyncChatEvent; in-game chat "
+                    + "will not be relayed to Discord on this server", failed);
         }
     }
 
@@ -235,11 +246,13 @@ final class BukkitChatListener implements Listener {
         try {
             ChatMessage message =
                     ChatMessage.of(sender.getUniqueId(), sender.getName(), event.getMessage());
-            // With ChatControl installed, relay waits for MONITOR (onChatRelay) to learn which
-            // audience the line is for; here it is checks only. Without it, unchanged.
-            Verdict verdict = stateFor(event).deferred
+            // Checks only: the relay waits for MONITOR (onChatRelay), to learn what later plugins
+            // do with the line. relayChatEarly puts it back here.
+            ChatState state = stateFor(event);
+            Verdict verdict = state.deferred
                     ? pipeline.dispatch(message)
                     : pipeline.dispatchWithObservers(message);
+            state.passed = !verdict.isDeny();
             if (verdict.isDeny()) {
                 event.setCancelled(true);
                 // Through the messenger, like every other player-facing send. Serialising here
@@ -274,8 +287,9 @@ final class BukkitChatListener implements Listener {
     }
 
     /**
-     * The legacy relay half, when ChatControl is installed. A no-op without ChatControl, because
-     * {@link #onChat} already relayed.
+     * The legacy relay half. A no-op for a line {@link #onChat} already relayed
+     * ({@code relayChatEarly}), and for one it blocked or never saw: a plugin that un-cancels such a
+     * line afterwards does not get it relayed unchecked.
      *
      * <p>MONITOR, and not {@code ignoreCancelled}, so it always runs and can release this thread's
      * state on a server where nothing else will; a cancelled line is still never relayed. Its text is
@@ -292,11 +306,14 @@ final class BukkitChatListener implements Listener {
             current.remove();
         }
         Player sender = event.getPlayer();
-        if (sender == null || event.isCancelled() || !state.deferred) {
+        if (sender == null || event.isCancelled() || !state.deferred || !state.passed) {
             return;
         }
         try {
-            ChatControlChannels.UntaggedRelay decision = chatControl.untaggedRelay(sender);
+            boolean withChatControl = chatControlInstalled();
+            ChatControlChannels.UntaggedRelay decision = withChatControl
+                    ? chatControl.untaggedRelay(sender)
+                    : ChatControlChannels.UntaggedRelay.RELAY;
             if (decision == ChatControlChannels.UntaggedRelay.BROKEN) {
                 if (reportedBroken.compareAndSet(false, true)) {
                     // Once per boot. The integration logged the cause when it broke; this line says
@@ -316,14 +333,22 @@ final class BukkitChatListener implements Listener {
                     ChatMessage.of(sender.getUniqueId(), sender.getName(), event.getMessage());
             switch (hook) {
                 case ABSENT:
-                    // Spigot: ChatControl has finished with this event by MONITOR.
-                    if (shrunkToSender(event.getRecipients(), sender.getUniqueId())) {
+                    // Spigot: every other plugin has finished with this event by MONITOR.
+                    if (withChatControl && shrunkToSender(event.getRecipients(), sender.getUniqueId())) {
                         return;
                     }
                     pipeline.notifyObservers(message);
                     return;
                 case HOOKED:
-                    // Paper: ChatControl has not even started. Park it for onModernChat.
+                    // Paper: plugins on its own chat event have not even started. Park it for
+                    // onModernChat.
+                    if (withChatControl && modern.viewers == null) {
+                        // An early AsyncChatEvent without viewers(): ChatControl's shadow-blocks
+                        // cannot be seen, so its lines are not relayed.
+                        reportModernUnavailable();
+                        return;
+                    }
+                    state.checkAudience = withChatControl;
                     state.pending = message;
                     state.parkedAt = System.nanoTime();
                     return;
@@ -334,11 +359,7 @@ final class BukkitChatListener implements Listener {
                     // will never come, and spending it here would hide that one.
                     return;
                 default:
-                    if (reportedModernUnavailable.compareAndSet(false, true)) {
-                        logger.severe("Paper's AsyncChatEvent is present but not hooked, so "
-                                + "Heimdall cannot see what ChatControl does with a line; in-game "
-                                + "chat is not being relayed to Discord on this server");
-                    }
+                    reportModernUnavailable();
                     return;
             }
         } catch (Throwable broken) {
@@ -350,12 +371,21 @@ final class BukkitChatListener implements Listener {
         }
     }
 
+    /** Says once per boot that lines cannot be followed into Paper's chat event. */
+    private void reportModernUnavailable() {
+        if (reportedModernUnavailable.compareAndSet(false, true)) {
+            logger.severe("Paper's AsyncChatEvent is present but not hooked, so Heimdall cannot see "
+                    + "what other plugins do with a line; in-game chat is not being relayed to "
+                    + "Discord on this server");
+        }
+    }
+
     /**
-     * The Paper relay half: Paper's {@code AsyncChatEvent} at MONITOR, after ChatControl.
+     * The Paper relay half: Paper's {@code AsyncChatEvent} at MONITOR, after every other plugin.
      *
      * <p>Takes whatever {@link #onChatRelay} parked on this thread, always clearing it, and relays it
      * only if the event was not cancelled (ChatControl's mutes, rules and private-message auto-mode
-     * all cancel), the event is this sender's, and ChatControl did not shrink the audience to the
+     * all cancel), the event is this sender's, and ChatControl, where installed, did not shrink the audience to the
      * sender alone. It reads the event through Bukkit types and one reflective {@code viewers()}
      * call treated as a plain collection; the message component is never touched.
      */
@@ -386,10 +416,12 @@ final class BukkitChatListener implements Listener {
                 // Dropping is the fail-closed answer; the parked line is gone either way.
                 return;
             }
-            Object viewers = modern.viewers.invoke(event);
-            if (!(viewers instanceof Collection)
-                    || shrunkToSender((Collection<?>) viewers, pending.senderUuid())) {
-                return;
+            if (state.checkAudience) {
+                Object viewers = modern.viewers.invoke(event);
+                if (!(viewers instanceof Collection)
+                        || shrunkToSender((Collection<?>) viewers, pending.senderUuid())) {
+                    return;
+                }
             }
             pipeline.notifyObservers(pending);
         } catch (Throwable broken) {
@@ -444,8 +476,12 @@ final class BukkitChatListener implements Listener {
         current.remove();
     }
 
-    /** Whether relay waits for a later handler: true exactly when ChatControl is installed. */
+    /** Whether relay waits for a later handler: always, unless the operator opted out of it. */
     private boolean deferRelay() {
+        return chatControlInstalled() || !relayEarly.getAsBoolean();
+    }
+
+    private boolean chatControlInstalled() {
         return chatControl != null && chatControl.installed();
     }
 
@@ -455,6 +491,12 @@ final class BukkitChatListener implements Listener {
         /** Weak, so a line nothing came back for never keeps its event alive. */
         final WeakReference<AsyncPlayerChatEvent> event;
         final boolean deferred;
+
+        /** Whether {@link #onChat} saw this line and did not block it. */
+        boolean passed;
+
+        /** Whether {@link #onModernChat} applies ChatControl's shadow-block rule to it. */
+        boolean checkAudience;
 
         /** The untagged copy parked for {@link #onModernChat}; cleared when taken. */
         ChatMessage pending;
@@ -474,6 +516,8 @@ final class BukkitChatListener implements Listener {
         static final String CLASS_NAME = "io.papermc.paper.event.player.AsyncChatEvent";
 
         final Class<? extends Event> type;
+
+        /** {@code null} where the event has none; only ChatControl's lines need it. */
         final Method viewers;
 
         private ModernChat(Class<? extends Event> type, Method viewers) {
@@ -515,7 +559,7 @@ final class BukkitChatListener implements Listener {
         }
 
         boolean usable() {
-            return type != null && viewers != null;
+            return type != null;
         }
     }
 }

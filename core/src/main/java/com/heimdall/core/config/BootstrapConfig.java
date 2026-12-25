@@ -106,6 +106,16 @@ public final class BootstrapConfig {
      */
     private final boolean remoteCommands;
 
+    /**
+     * Whether in-game chat is relayed to Discord before later plugins have dealt with the line.
+     *
+     * <p>Default false: a line another plugin cancels, or delivers to one channel itself, stays off
+     * Discord. True is for a server whose chat plugin cancels every line and re-sends it, which would
+     * otherwise relay nothing. Local because it depends on which plugins this one server runs, and
+     * no dashboard setting exists for it. Bukkit family only; ignored with ChatControl installed.
+     */
+    private final boolean relayChatEarly;
+
     /** The repository official releases come from; mirrors {@code DownloadPolicy}'s constant. */
     public static final String OFFICIAL_RELEASE_REPO = "Bifrostdotgg/heimdall-minecraft";
 
@@ -171,6 +181,7 @@ public final class BootstrapConfig {
         this.updatesAuto = Strings.trimToEmpty(builder.updatesAuto).toLowerCase(java.util.Locale.ROOT);
         this.announcementsEnabled = builder.announcementsEnabled;
         this.remoteCommands = builder.remoteCommands;
+        this.relayChatEarly = builder.relayChatEarly;
         this.disabledModules = Strings.trimToEmpty(builder.disabledModules);
         this.guildId = Strings.trimToEmpty(builder.guildId);
         this.instanceFingerprint = Strings.trimToEmpty(builder.instanceFingerprint);
@@ -209,6 +220,7 @@ public final class BootstrapConfig {
                 .updatesAuto(updatesAuto)
                 .announcementsEnabled(announcementsEnabled)
                 .remoteCommands(remoteCommands)
+                .relayChatEarly(relayChatEarly)
                 .disabledModules(disabledModules)
                 .instanceFingerprint(instanceFingerprint)
                 .learnedRole(learnedRole)
@@ -315,6 +327,11 @@ public final class BootstrapConfig {
         return remoteCommands;
     }
 
+    /** See the field. */
+    public boolean relayChatEarly() {
+        return relayChatEarly;
+    }
+
     public boolean usesOfficialReleaseRepo() {
         return OFFICIAL_RELEASE_REPO.equalsIgnoreCase(updatesReleaseRepo);
     }
@@ -406,6 +423,7 @@ public final class BootstrapConfig {
                 && updatesAuto.equals(that.updatesAuto)
                 && announcementsEnabled == that.announcementsEnabled
                 && remoteCommands == that.remoteCommands
+                && relayChatEarly == that.relayChatEarly
                 && role == that.role
                 && learnedRole == that.learnedRole
                 && identityCheck == that.identityCheck
@@ -438,6 +456,7 @@ public final class BootstrapConfig {
         result = 31 * result + updatesAuto.hashCode();
         result = 31 * result + (announcementsEnabled ? 1 : 0);
         result = 31 * result + (remoteCommands ? 1 : 0);
+        result = 31 * result + (relayChatEarly ? 1 : 0);
         result = 31 * result + disabledModules.hashCode();
         result = 31 * result + guildId.hashCode();
         return result;
@@ -464,6 +483,7 @@ public final class BootstrapConfig {
                 + ", updatesAuto='" + updatesAuto
                 + "', announcementsEnabled=" + announcementsEnabled
                 + ", remoteCommands=" + remoteCommands
+                + ", relayChatEarly=" + relayChatEarly
                 + "}";
     }
 
@@ -495,6 +515,7 @@ public final class BootstrapConfig {
         private String updatesAuto = "";
         private boolean announcementsEnabled = true;
         private boolean remoteCommands = true;
+        private boolean relayChatEarly;
         private String disabledModules = "";
         private String guildId = "";
         private String instanceFingerprint = "";
@@ -585,6 +606,12 @@ public final class BootstrapConfig {
         /** See {@link BootstrapConfig#remoteCommands()}. */
         public Builder remoteCommands(boolean value) {
             this.remoteCommands = value;
+            return this;
+        }
+
+        /** See {@link BootstrapConfig#relayChatEarly()}. */
+        public Builder relayChatEarly(boolean value) {
+            this.relayChatEarly = value;
             return this;
         }
 

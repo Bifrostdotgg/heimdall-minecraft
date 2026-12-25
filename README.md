@@ -285,6 +285,16 @@ own (a whole network's list takes the marks from the backends).
 **ChatControl channels** are honoured: only the channels ticked on a mapping are relayed. A proxy
 cannot tell channels apart, so let backends relay chat when ChatControl channels are on.
 
+**Other chat plugins.** A backend relays a line only after every other plugin has handled it: a
+cancelled line is not relayed, and a line a filter rewrote in the classic chat event is relayed as
+rewritten. Plugins that cancel every line and deliver it to a channel themselves, such as VentureChat,
+therefore relay nothing by default, because Heimdall cannot tell their public channel from a staff
+one. `relayChatEarly: true` in `bootstrap.yml` relays each line before other plugins handle it. That
+sends **every** channel's lines to Discord, private ones included, and unfiltered text, so use it only
+where all in-game chat may be public. It is ignored when ChatControl is installed. A plugin that
+limits who sees a line without cancelling it, as TownyChat does for town and nation chat, is not
+recognised as a channel: those lines are still relayed.
+
 ## Commands
 
 ### Players
@@ -482,13 +492,15 @@ updatesCheckIntervalHours: 12     # minimum 1
 updatesAuto: ""                   # off | restart | empty | live, set by /hd autoupdate
 announcementsEnabled: true        # the signed announcement feed, see Updates
 remoteCommands: true              # false refuses console commands sent from the dashboard
+relayChatEarly: false             # relay chat before other plugins handle it, see Chat bridge
 disabledModules: ""               # set by /hd enable and /hd disable
 instanceFingerprint: "..."        # written by the plugin
 guildIdCache: "..."               # written by the plugin
 ```
 
 The settings here are the ones that have to work before the dashboard can be reached: the login
-timing, the update checker, debug logging, and the local module and remote command switches. Do not hand-edit the
+timing, the update checker, debug logging, and the local module and remote command switches,
+plus `relayChatEarly`, which depends on the other plugins on that server. Do not hand-edit the
 token, ids or fingerprint. After editing anything else, `/hd reload` applies it, except `role`
 and `updatesCheckIntervalHours`, which need a restart.
 
