@@ -151,13 +151,13 @@ run or refused.
 Both switches fail closed. Leaving `remoteCommands` out of the file means on, but once it is there,
 anything other than a plain `true` counts as `false`: a typo, no value, a missing space after the
 colon (`remoteCommands:false`), or a second entry that disagrees. `console` in `disabledModules`
-counts in the same way wherever it appears. When the plugin saves the file for its own reasons, it
+counts on any such line, and as a YAML list too. When the plugin saves the file for its own reasons, it
 keeps an "off" you have written there, even before you reload, and stops running commands at once.
 A `/hd reload` that cannot read the file changes nothing and says what is wrong. A server that
 **starts** on a file it cannot read runs as not set up, with both switches off, and they stay off
 through a later `/hd setup`.
 
-So only you turn it back on: make the file say `remoteCommands: true`, once, and run `/hd reload`
+Turning it back on is a change you make yourself: make the file say `remoteCommands: true`, once, and run `/hd reload`
 (and `/hd enable console` if you used that switch).
 
 **These switches cover the dashboard's command box and nothing else.** Heimdall's own features also
@@ -169,8 +169,8 @@ run commands as the console, and neither switch stops them:
   the tiers on the dashboard decides what it is.
 - **LiteBans, when Heimdall runs alongside it.** Lifting a ban or mute in Heimdall runs LiteBans'
   unban or unmute command, and **Ban frozen players who log out** runs its ban command. The plugin
-  writes these itself, from a player's UUID and fixed words. The bot decides when they run and for
-  whom, not what they say.
+  writes these itself, from a player's UUID, the length of the ban and fixed words. The bot decides
+  when they run, for whom and for how long, but sends no command text.
 
 To run no command text from the bot at all, switch off all of these on the server itself, where the
 dashboard cannot turn them back on:
