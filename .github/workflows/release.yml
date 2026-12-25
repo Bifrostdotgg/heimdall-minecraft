@@ -24,8 +24,14 @@ name: Release
 # The jar crosses between jobs as one artifact, and publish compares it with the SHA-256 build
 # recorded, so what is released is the file that was built and booted, not a rebuild.
 #
-# publish runs in the `release` environment. Required reviewers on that environment (repository
-# settings, Environments) make a release wait for a person; without any, it publishes by itself.
+# publish runs in the `release` environment (repository settings, Environments). Required reviewers
+# on it make a release wait for a person. If the environment does not exist, GitHub creates it on the
+# first run WITHOUT any protection, and publish runs unattended. A deployment branch or tag rule on it
+# must allow `v*` tags, or publish is refused for every release.
+#
+# A smoke row is tried twice in its job, because a server container that will not stop fails a row
+# without saying anything about the jar. If both tries fail that way, "Re-run failed jobs" on the run
+# starts just those rows again and then publishes, with the jar the first run built.
 #
 # SECURITY: a tag name is input. It is never interpolated into a `run:` body, because `${{ }}`
 # substitution happens before the shell sees the script. Every ref-derived value reaches the shell
@@ -147,7 +153,8 @@ jobs:
       fail-fast: false
       matrix:
         row: ${{ fromJson(needs.gate.outputs.rows) }}
-    timeout-minutes: 25
+    # Room for two tries of the slowest row.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -163,7 +170,21 @@ jobs:
       - name: Boot smoke
         env:
           ROW: ${{ matrix.row }}
-        run: smoke/run.sh "$ROW"
+        run: |
+          set -euo pipefail
+          if smoke/run.sh "$ROW"; then
+            exit 0
+          fi
+          echo "::warning::smoke row ${ROW} failed once; trying it a second time"
+          # Kept for the upload below, which only runs if the second try fails too.
+          if [ -f "smoke/.work/${ROW}/server.log" ]; then
+            mkdir -p "smoke/.work/first-try/${ROW}"
+            cp "smoke/.work/${ROW}/server.log" "smoke/.work/first-try/${ROW}/server.log"
+          fi
+          # The proxy images take ownership of their mounted plugins folder, so the script could not
+          # clear it by itself.
+          sudo rm -rf "smoke/.work/${ROW:?}"
+          smoke/run.sh "$ROW"
 
       - name: Upload the server log on failure
         if: failure()

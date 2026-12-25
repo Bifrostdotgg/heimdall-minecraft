@@ -648,8 +648,17 @@ real servers in Docker against `stub-bot/`, a fake bot that speaks the real wire
 The version comes from `version` in `gradle.properties`. Releases are cut by pushing a
 `v<major>.<minor>.<patch>[-prerelease]` tag on a commit that is already on `main`. The release
 workflow builds the jar, boots that same jar on the smoke matrix, and then creates the GitHub release
-from its `release` environment, which waits for a reviewer if the environment has one. Do not create
-the release by hand first.
+from its `release` environment. Do not create the release by hand first.
+
+**Set the `release` environment up before the first tag** (repository settings, Environments), with
+required reviewers. If it does not exist, GitHub creates it without any protection and the publish
+job runs unattended: pushing the tag is then all it takes to release. If you restrict which branches
+and tags may deploy to it, allow `v*` tags, or every release is refused at the last step.
+
+A smoke row can fail because its server container would not stop (`HARNESS:` in the log), which says
+nothing about the jar. The workflow tries each row twice. If a row still fails that way, use **Re-run
+failed jobs** on the workflow run: it repeats only those rows and then publishes the same jar. Do not
+move or re-push the tag.
 
 **Where things are.** The platform loads a shell (`shell-*`) that never changes at runtime. The
 shell loads `core`, the platform adapters (`platform-*`) and the feature modules (`module-*`) as one
