@@ -13,6 +13,8 @@ import com.heimdall.core.tunnel.ServerIdentity;
 import com.heimdall.core.util.Strings;
 import com.heimdall.core.wiring.HeimdallRuntime;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -206,8 +208,28 @@ final class SetupSubcommand implements AdminSubcommand {
         source.sendMessage(Msg.legacy("§aSet up as §f"
                 + (Strings.isBlank(claimed.serverName()) ? claimed.serverId() : claimed.serverName())
                 + "§a in guild §f" + claimed.guildId() + "§a."));
+        String consoleCommandsOff = consoleCommandsOff(runtime.bootstrap(), context.label());
+        if (!consoleCommandsOff.isEmpty()) {
+            source.sendMessage(Msg.legacy(consoleCommandsOff));
+        }
         source.sendMessage(Msg.legacy("§7Connecting now — no restart needed. §f/" + context.label()
                 + " status§7 will show the tunnel once it is up."));
+    }
+
+    /**
+     * How to turn dashboard console commands on, or blank when they are. Setup carries the owner's
+     * two switches over, and switches both off when the file it replaced could not be read.
+     */
+    private static String consoleCommandsOff(BootstrapConfig config, String label) {
+        List<String> steps = new ArrayList<String>();
+        if (!config.remoteCommands()) {
+            steps.add("set §fremoteCommands: true§e in bootstrap.yml and run §f/" + label + " reload§e");
+        }
+        if (Arrays.asList(config.disabledModules().split("\\s+")).contains("console")) {
+            steps.add("run §f/" + label + " enable console§e");
+        }
+        return steps.isEmpty() ? "" : "§eConsole commands from the dashboard are off on this server. "
+                + "To turn them on, " + String.join(", and ", steps) + ".";
     }
 
     /**

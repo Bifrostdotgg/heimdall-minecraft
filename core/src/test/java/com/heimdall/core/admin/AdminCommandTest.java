@@ -11,12 +11,15 @@ import com.heimdall.core.config.BootstrapStore;
 import com.heimdall.core.config.ServerRole;
 import com.heimdall.core.http.model.OffenseType;
 import com.heimdall.core.log.RecordingLogger;
+import com.heimdall.core.testing.Await;
 import com.heimdall.core.testing.FakeCommandSource;
 import com.heimdall.core.testing.FakePlatform;
 import com.heimdall.core.testing.RecordingCommands;
 import com.heimdall.core.update.InstallOutcome;
 import com.heimdall.core.util.Registration;
 import com.heimdall.core.wiring.HeimdallRuntime;
+import com.heimdall.stubbot.StubBot;
+import com.heimdall.stubbot.StubBotConfig;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -731,6 +734,38 @@ class AdminCommandTest {
             install(context().whitelist(new FakeWhitelist("2 entries")));
 
             assertTrue(anyContains(say("cache", "nope"), "stats|clear|cleanup|sync"));
+        }
+    }
+
+    @Test
+    @DisplayName("a finished setup says when dashboard console commands are off, and how to turn them on")
+    void setupMentionsConsoleCommands() throws Exception {
+        String[][] files = {
+                {"debug true\n", "remoteCommands: true", "/hd enable console"},
+                {"remoteCommands: false\n", "remoteCommands: true", null},
+                {"disabledModules: console\n", null, "/hd enable console"},
+                {"debug: false\n", null, null}};
+        try (StubBot bot = StubBot.start(
+                StubBotConfig.withDemoFixtures().bindHost("127.0.0.1").port(0))) {
+            for (int i = 0; i < files.length; i++) {
+                installed.close();
+                runtime.close();
+                java.nio.file.Files.write(dataDir.resolve("bootstrap.yml"),
+                        files[i][0].getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                platform = new FakePlatform(ServerRole.STANDALONE, dataDir);
+                runtime = HeimdallRuntime.builder(logger, platform).bootstrapStore(store).build();
+                install();
+                bot.issueClaimCode("ABCD234" + (i + 5), "Survival");
+
+                say("setup", "ABCD234" + (i + 5), bot.baseUrl());
+                Await.until("setup to finish",
+                        () -> anyContains(new ArrayList<String>(admin.messageText()), "Connecting now"));
+                boolean expected = files[i][1] != null || files[i][2] != null;
+                List<String> said = new ArrayList<String>(admin.messageText());
+                assertEquals(expected, anyContains(said, "dashboard are off"), said.toString());
+                assertEquals(files[i][1] != null, anyContains(said, "remoteCommands: true"));
+                assertEquals(files[i][2] != null, anyContains(said, "/hd enable console"));
+            }
         }
     }
 
