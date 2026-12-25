@@ -12,6 +12,7 @@ import com.google.gson.JsonParser;
 import com.heimdall.core.BuildConstants;
 import com.heimdall.core.concurrent.HeimdallExecutors;
 import com.heimdall.core.http.model.ConnectionAttempt;
+import com.heimdall.core.http.model.OffenseReport;
 import com.heimdall.core.json.Payload;
 import com.heimdall.core.log.RecordingLogger;
 import com.heimdall.stubbot.Hmac;
@@ -556,6 +557,33 @@ class ApiClientRequestTest {
             connect(ConnectionAttempt.builder("Steve", UUID).build());
 
             assertEquals(3, server.requestCount(), "two failures then the success");
+        }
+
+        @Test
+        @DisplayName("an offense with an id is retried, carrying the same id every time")
+        void offenseRetriesShareTheirId() throws Exception {
+            server.failFirst(2, 503);
+            server.respond(200, "{\"success\":true,\"data\":{\"command\":\"\",\"action\":\"warn\"}}");
+
+            await(client.offend(
+                    OffenseReport.builder(UUID, "Steve", "xray").opId("op-1").build()));
+
+            assertEquals(3, server.requestCount());
+            for (RecordingHttpServer.Request request : server.requests()) {
+                assertEquals("op-1", bodyOf(request).get("opId").getAsString());
+            }
+        }
+
+        @Test
+        @DisplayName("an offense without an id is sent once")
+        void offenseWithoutAnIdIsNotRetried() {
+            server.failFirst(99, 503);
+
+            assertThrows(ApiError.class, () -> await(
+                    client.offend(OffenseReport.builder(UUID, "Steve", "xray").build())));
+
+            assertEquals(1, server.requestCount());
+            assertFalse(bodyOf(server.lastRequest()).has("opId"));
         }
 
         @Test

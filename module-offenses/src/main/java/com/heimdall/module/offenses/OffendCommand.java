@@ -161,6 +161,8 @@ final class OffendCommand implements CommandHandler, CommandCompleter {
             report = OffenseReport.builder(uuid, targetName, slug)
                     .issuedBy(issuerUuid(source), source.name())
                     .notes(notes)
+                    // One per command, so a retried request is still the same offense to the bot.
+                    .opId(UUID.randomUUID().toString())
                     .build();
         } catch (IllegalArgumentException e) {
             source.sendMessage(Msg.legacy("§cUsage: §f" + USAGE));

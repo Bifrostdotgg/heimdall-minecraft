@@ -14,6 +14,7 @@ public final class OffenseReport {
     private final String issuedByUuid;
     private final String issuedByUsername;
     private final String notes;
+    private final String opId;
 
     private OffenseReport(Builder builder) {
         if (Strings.isBlank(builder.targetUuid)) {
@@ -31,6 +32,7 @@ public final class OffenseReport {
         this.issuedByUuid = Strings.trimToNull(builder.issuedByUuid);
         this.issuedByUsername = Strings.trimToNull(builder.issuedByUsername);
         this.notes = Strings.trimToNull(builder.notes);
+        this.opId = Strings.trimToNull(builder.opId);
     }
 
     public static Builder builder(String targetUuid, String targetUsername, String offenseSlug) {
@@ -75,6 +77,14 @@ public final class OffenseReport {
         return notes;
     }
 
+    /**
+     * Names this one offense, so the bot records it once however many times the request arrives.
+     * {@code null} when the caller did not give one, in which case the request is not retried.
+     */
+    public String opId() {
+        return opId;
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) {
@@ -89,13 +99,14 @@ public final class OffenseReport {
                 && offenseSlug.equals(that.offenseSlug)
                 && Objects.equals(issuedByUuid, that.issuedByUuid)
                 && Objects.equals(issuedByUsername, that.issuedByUsername)
-                && Objects.equals(notes, that.notes);
+                && Objects.equals(notes, that.notes)
+                && Objects.equals(opId, that.opId);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(targetUuid, targetUsername, offenseSlug, issuedByUuid, issuedByUsername,
-                notes);
+                notes, opId);
     }
 
     @Override
@@ -112,6 +123,7 @@ public final class OffenseReport {
         private String issuedByUuid;
         private String issuedByUsername;
         private String notes;
+        private String opId;
 
         private Builder() {
         }
@@ -139,6 +151,12 @@ public final class OffenseReport {
 
         public Builder notes(String value) {
             this.notes = value;
+            return this;
+        }
+
+        /** See {@link OffenseReport#opId()}. One per offense, not one per request. */
+        public Builder opId(String value) {
+            this.opId = value;
             return this;
         }
 

@@ -370,7 +370,13 @@ public final class ApiClient {
         });
     }
 
-    /** {@code POST offend} — record an offense and receive the escalated punishment to apply. */
+    /**
+     * {@code POST offend}: record an offense and receive the escalated punishment to apply.
+     *
+     * <p>Every attempt carries the report's {@code opId}, and the bot answers a repeat of one it
+     * has recorded without adding to the player's total. A report without an id gets one attempt,
+     * because the bot could not tell its retry from a second offense.
+     */
     public CompletableFuture<OffenseResult> offend(OffenseReport report) {
         if (report == null) {
             throw new IllegalArgumentException("report is required");
@@ -384,8 +390,11 @@ public final class ApiClient {
             addIfPresent(body, "issuedByUuid", report.issuedByUuid());
             addIfPresent(body, "issuedByUsername", report.issuedByUsername());
             addIfPresent(body, "notes", report.notes());
+            addIfPresent(body, "opId", report.opId());
 
-            return ApiResponses.offense(requests.execute(current,
+            ApiSettings budget = report.opId() == null
+                    ? current.toBuilder().retries(1).build() : current;
+            return ApiResponses.offense(requests.execute(budget,
                     HttpCall.post(guildPath(current, "offend"), body.toString(), current.timeoutMs())));
         });
     }
