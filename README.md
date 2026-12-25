@@ -257,7 +257,8 @@ blocks the command's other names, in two cases only:
 
 - Commands a plugin declares in its `plugin.yml` or registers in the classic way: `msg` also blocks
   `/m` and `/pm` where EssentialsX provides them.
-- Two vanilla commands: `msg`, `tell` and `w` count as one, and so do `teammsg` and `tm`.
+- Two vanilla commands: `msg`, `tell` and `w` count as one, and so do `teammsg` and `tm`. A word that
+  a plugin has taken for a command of its own is not the vanilla one.
 
 List every other name yourself. That means other vanilla aliases, aliases of commands a plugin
 registers through Paper's newer Brigadier command API, and shortcuts defined in the server's

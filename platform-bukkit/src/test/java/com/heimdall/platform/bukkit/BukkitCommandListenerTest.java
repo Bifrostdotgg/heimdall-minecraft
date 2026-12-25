@@ -103,19 +103,11 @@ class BukkitCommandListenerTest {
         assertEquals(Collections.singletonList("r"), type("/reply hi").otherLabels());
     }
 
-    /** Something the map wraps afresh per lookup, which only knows the word it was looked up by. */
-    private static final class Wrapper extends Command implements PluginIdentifiableCommand {
+    /** Named as the server's own class for a vanilla command, which is how one is recognised. */
+    private static class VanillaCommandWrapper extends Command {
 
-        private final Plugin plugin;
-
-        Wrapper(Plugin plugin, String name, String... aliases) {
+        VanillaCommandWrapper(String name, String... aliases) {
             super(name, "", "", Arrays.asList(aliases));
-            this.plugin = plugin;
-        }
-
-        @Override
-        public Plugin getPlugin() {
-            return plugin;
         }
 
         @Override
@@ -124,10 +116,26 @@ class BukkitCommandListenerTest {
         }
     }
 
+    /** A plugin's command that the map wraps afresh per lookup, which only knows the word it was looked up by. */
+    private static final class Wrapper extends VanillaCommandWrapper implements PluginIdentifiableCommand {
+
+        private final Plugin plugin;
+
+        Wrapper(Plugin plugin, String name, String... aliases) {
+            super(name, aliases);
+            this.plugin = plugin;
+        }
+
+        @Override
+        public Plugin getPlugin() {
+            return plugin;
+        }
+    }
+
     @Test
     @DisplayName("vanilla's messaging aliases go together where the map wraps each lookup")
     void vanillaAliasesFromFreshWrappers() {
-        BukkitCommandLabels labels = new BukkitCommandLabels(label -> new Wrapper(null, label));
+        BukkitCommandLabels labels = new BukkitCommandLabels(label -> new VanillaCommandWrapper(label));
 
         assertEquals(Arrays.asList("msg", "w"), type(labels, "/tell Alex hi").otherLabels());
         assertEquals(Arrays.asList("tell", "w"), type(labels, "/minecraft:msg Alex hi").otherLabels());
@@ -136,6 +144,20 @@ class BukkitCommandListenerTest {
         assertEquals(Collections.singletonList("tm"),
                 type(new BukkitCommandLabels(label -> null), "/teammsg hi").otherLabels(),
                 "with no command map a vanilla command cannot be looked up at all");
+    }
+
+    @Test
+    @DisplayName("a plugin's plain command named like a vanilla alias is not the vanilla command")
+    void rawPluginCommandIsNotVanilla() {
+        register("warps", "w", "warp");
+        register("towns", "tm");
+
+        assertEquals(Collections.singletonList("warp"), type("/w home").otherLabels());
+        assertTrue(type("/tm").otherLabels().isEmpty());
+        assertEquals(Arrays.asList("msg", "tell"), type("/minecraft:w Alex hi").otherLabels(),
+                "a label nothing is registered under can still be vanilla's");
+        assertTrue(type(new BukkitCommandLabels(label -> new Wrapper(mock(Plugin.class), label)), "/w")
+                .otherLabels().isEmpty(), "nor is a plugin's command in a vanilla wrapper");
     }
 
     @Test

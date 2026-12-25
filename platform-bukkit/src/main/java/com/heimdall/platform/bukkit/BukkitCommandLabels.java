@@ -30,8 +30,8 @@ import org.bukkit.plugin.Plugin;
  * register through its Brigadier API, in a tree of its own. The command map builds a new wrapper
  * object for one on every lookup, and the wrapper for an alias carries that alias as its own name
  * and nothing about the command it points to. Vanilla's messaging aliases are therefore a fixed
- * table here ({@link #VANILLA}), and an alias of a plugin's Brigadier command is matched only as
- * typed.
+ * table here ({@link #VANILLA}), used only for a word that runs a vanilla command or that the map
+ * does not know, and an alias of a plugin's Brigadier command is matched only as typed.
  */
 final class BukkitCommandLabels {
 
@@ -72,7 +72,7 @@ final class BukkitCommandLabels {
             String word = firstWord(line);
             Command command = word.isEmpty() ? null : lookup.apply(word);
             List<String> names = new ArrayList<String>();
-            if (pluginOf(command) == null) {
+            if (command == null || isVanilla(command)) {
                 names.addAll(vanillaNames(word));
             }
             if (command == null) {
@@ -113,6 +113,23 @@ final class BukkitCommandLabels {
     private static Plugin pluginOf(Command command) {
         return command instanceof PluginIdentifiableCommand
                 ? ((PluginIdentifiableCommand) command).getPlugin() : null;
+    }
+
+    /**
+     * Whether the server itself marks this as a vanilla command: CraftBukkit and Paper hold those in
+     * a {@code VanillaCommandWrapper}, before 1.13 a kind of {@code VanillaCommand}. A plugin's
+     * Brigadier command on Paper is held in a subclass of the wrapper that names its plugin, and a
+     * plugin can put a plain {@link Command} in the map that names none, so neither the class nor
+     * the missing plugin is enough alone.
+     */
+    private static boolean isVanilla(Command command) {
+        for (Class<?> type = command.getClass(); type != null; type = type.getSuperclass()) {
+            String name = type.getSimpleName();
+            if ("VanillaCommandWrapper".equals(name) || "VanillaCommand".equals(name)) {
+                return pluginOf(command) == null;
+            }
+        }
+        return false;
     }
 
     private static List<String> vanillaNames(String word) {
