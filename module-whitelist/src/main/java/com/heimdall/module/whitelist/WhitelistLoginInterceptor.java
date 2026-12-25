@@ -1,6 +1,7 @@
 package com.heimdall.module.whitelist;
 
 import com.heimdall.core.config.ServerRole;
+import com.heimdall.core.http.ApiError;
 import com.heimdall.core.http.model.ConnectionAction;
 import com.heimdall.core.http.model.ConnectionAttemptResult;
 import com.heimdall.core.log.HeimdallLogger;
@@ -162,7 +163,7 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
             // carry: the reason is stated instead.
             logger.warn("cannot check the whitelist for " + attempt.username()
                     + ": this server has not resolved its guild yet");
-            return fallback(current, attempt, "no guild has been resolved yet");
+            return fallback(current, attempt, "no guild has been resolved yet", false);
         }
 
         try {
@@ -181,8 +182,28 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
             // where it actually decides something.
             logger.warn("whitelist check failed for " + attempt.username() + ": "
                     + Strings.trimToEmpty(failed.getMessage()));
-            return fallback(current, attempt, failed.getMessage());
+            return fallback(current, attempt, failed.getMessage(), !refusesThisServer(failed));
         }
+    }
+
+    /**
+     * Whether the bot answered, and the answer was about this server's own credentials: a token it
+     * does not accept, or one that belongs to no guild. That lasts until somebody fixes it, and it
+     * may be deliberate, so it is not an outage to hold the old whitelist through.
+     *
+     * <p>Only an answer in the bot's own JSON counts. A proxy in front of it can answer 403 with a
+     * page of its own while the bot is down, and those come out as {@code HTTP_403}.
+     */
+    private static boolean refusesThisServer(Throwable failed) {
+        for (Throwable cause = failed; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ApiError) {
+                ApiError answer = (ApiError) cause;
+                return "NO_GUILD".equals(answer.code())
+                        || ((answer.httpStatus() == 401 || answer.httpStatus() == 403)
+                                && !answer.code().startsWith("HTTP_"));
+            }
+        }
+        return false;
     }
 
     /**
@@ -264,7 +285,11 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
         if (result.action() == ConnectionAction.SHOW_AUTH_CODE) {
             // Deliberately no mirror write on this branch. Both shapes that reach it — a pending
             // link and an existing-link offer — answer whitelisted:true, so a naive "cache if
-            // whitelisted" is exactly the MC-4 lockout.
+            // whitelisted" is exactly the MC-4 lockout. And whatever the mirror still held from
+            // before goes, or the next outage would admit somebody the bot is turning away.
+            if (commit) {
+                mirror.forget(attempt.uuid());
+            }
             logger.info("refusing " + attempt.username() + " with a link code");
             return deny(result, "You need to link your Discord account before joining.",
                     "the bot wants them to link a Discord account first");
@@ -311,8 +336,12 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
      * happened to connect recently. The copy stays usable here for longer than the mirror answers on
      * its own, because by this point the bot has been asked and did not answer: see
      * {@link WhitelistSettings#outageHoldHours()}.
+     *
+     * @param outage whether that longer copy may be used. False when the bot is there and refused
+     *     this server, or was never asked because this server has no guild
      */
-    private Outcome fallback(WhitelistSettings current, LoginAttempt attempt, String reason) {
+    private Outcome fallback(
+            WhitelistSettings current, LoginAttempt attempt, String reason, boolean outage) {
         switch (current.apiFallbackMode()) {
             case ALLOW:
                 logger.warn("admitting " + attempt.username() + " with the bot unreachable "
@@ -328,7 +357,8 @@ final class WhitelistLoginInterceptor implements Interceptor<LoginAttempt> {
                         current.apiUnavailableMessage());
             case WHITELIST_ONLY:
             default:
-                if (mirror.isHeldForOutage(attempt.uuid())) {
+                if (outage ? mirror.isHeldForOutage(attempt.uuid())
+                        : mirror.isWhitelisted(attempt.uuid())) {
                     logger.warn("admitting " + attempt.username() + " from the mirror with the bot "
                             + "unreachable (" + reason + ")");
                     return Outcome.of(Verdict.allow(),

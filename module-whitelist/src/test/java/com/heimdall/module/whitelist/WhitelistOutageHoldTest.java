@@ -5,14 +5,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.heimdall.core.config.ServerRole;
+import com.heimdall.core.http.ApiSettings;
 import com.heimdall.core.http.HeimdallApi;
 import com.heimdall.core.json.Payload;
+import com.heimdall.core.log.LogLevel;
 import com.heimdall.core.mirror.MirrorStore;
 import com.heimdall.core.pipeline.LoginAttempt;
 import com.heimdall.core.pipeline.Verdict;
 import com.heimdall.core.roles.RoleSyncSink;
 import com.heimdall.stubbot.Outcome;
 import com.heimdall.stubbot.PlayerFixture;
+import com.heimdall.stubbot.StubBotConfig;
 import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -95,6 +98,96 @@ class WhitelistOutageHoldTest {
 
             assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
         }
+    }
+
+    @Test
+    @DisplayName("a player the bot sends to link their account is not held afterwards")
+    void aLinkCodeEndsTheHold(@TempDir Path dir) {
+        try (WhitelistHarness h = WhitelistHarness.standalone(dir)) {
+            Gate gate = new Gate(h, dir, Payload.empty());
+            gate.mirror.syncNow();
+            advanceHours(2);
+
+            h.bot.fixtures().put(
+                    PlayerFixture.of(WhitelistHarness.ALLOWED, "Steve", Outcome.PENDING_AUTH));
+            assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+
+            h.breakTheBot();
+            assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+        }
+    }
+
+    @Test
+    @DisplayName("a refused token is an answer, not an outage: only the ordinary window applies")
+    void aRefusedTokenDoesNotUseTheHold(@TempDir Path dir) {
+        try (WhitelistHarness h = WhitelistHarness.standalone(dir)) {
+            Gate gate = new Gate(h, dir, Payload.empty());
+            gate.mirror.syncNow();
+            h.apiClient.reconfigure(settings(h, StubBotConfig.DEFAULT_GUILD_ID, "not-the-token"));
+
+            assertEquals(Verdict.Decision.ALLOW, gate.login(WhitelistHarness.ALLOWED));
+            advanceHours(2);
+            assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+        }
+    }
+
+    @Test
+    @DisplayName("a server with no guild does not use the hold either")
+    void noGuildDoesNotUseTheHold(@TempDir Path dir) {
+        try (WhitelistHarness h = WhitelistHarness.standalone(dir)) {
+            Gate gate = new Gate(h, dir, Payload.empty());
+            gate.mirror.syncNow();
+            h.apiClient.reconfigure(settings(h, "", StubBotConfig.DEFAULT_API_KEY));
+
+            assertEquals(Verdict.Decision.ALLOW, gate.login(WhitelistHarness.ALLOWED));
+            advanceHours(2);
+            assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+        }
+    }
+
+    private static ApiSettings settings(WhitelistHarness h, String guildId, String apiKey) {
+        return ApiSettings.builder().baseUrl(h.bot.baseUrl()).guildId(guildId).apiKey(apiKey)
+                .serverId("survival").timeoutMs(4000).retries(1).retryDelayMs(20).build();
+    }
+
+    @Test
+    @DisplayName("nothing is held once the sync poll is switched off")
+    void noHoldWithoutThePoll(@TempDir Path dir) {
+        try (WhitelistHarness h = WhitelistHarness.standalone(dir)) {
+            new Gate(h, dir, Payload.empty()).mirror.syncNow();
+            h.breakTheBot();
+            Gate gate = new Gate(h, dir, Payload.builder().put("prewarmEnabled", false).build());
+            UUID player = UUID.fromString(WhitelistHarness.ALLOWED);
+
+            assertTrue(gate.mirror.isHeldForOutage(player), "the ordinary window still counts");
+            advanceHours(2);
+            assertFalse(gate.mirror.isHeldForOutage(player));
+            assertEquals(Verdict.Decision.DENY, gate.login(WhitelistHarness.ALLOWED));
+        }
+    }
+
+    @Test
+    @DisplayName("outageHoldHours is limited to 0 to 720, and said once")
+    void theLimitIsLimited(@TempDir Path dir) {
+        assertEquals(720L, hold(100_000L));
+        assertEquals(720L, hold(720L));
+        assertEquals(0L, hold(-5L));
+        assertEquals(168L, new WhitelistSettings(Payload.empty()).outageHoldHours());
+
+        try (WhitelistHarness h = WhitelistHarness.standalone(dir)) {
+            Payload far = Payload.builder().put("outageHoldHours", 100_000L).build();
+            h.enableWith(far);
+            h.enableWith(Payload.builder().put("outageHoldHours", 100_000L)
+                    .put("extendOnJoin", 5).build());
+
+            assertEquals(1, h.logger.at(LogLevel.WARN).stream()
+                    .filter(line -> line.message.contains("outageHoldHours is 100000")).count());
+        }
+    }
+
+    private static long hold(long hours) {
+        return new WhitelistSettings(
+                Payload.builder().put("outageHoldHours", hours).build()).outageHoldHours();
     }
 
     @Test

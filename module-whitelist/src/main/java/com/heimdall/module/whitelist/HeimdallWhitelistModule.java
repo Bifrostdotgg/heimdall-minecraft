@@ -96,6 +96,9 @@ public final class HeimdallWhitelistModule
     private volatile long openedWithMaxExtensionHours;
     private volatile long openedWithOutageHoldHours;
 
+    /** The out-of-range {@code outageHoldHours} already reported, or {@code null}. */
+    private volatile Long clampedOutageHoldHours;
+
     /**
      * The debouncer behind {@code whitelist_changed}.
      *
@@ -140,6 +143,7 @@ public final class HeimdallWhitelistModule
         openedWithCacheWindowMs = atOpen.cacheWindowMs();
         openedWithMaxExtensionHours = atOpen.maxExtensionHours();
         openedWithOutageHoldHours = atOpen.outageHoldHours();
+        warnIfOutageHoldClamped(ctx, atOpen);
 
         final WhitelistMirrorService mirrorService = new WhitelistMirrorService(
                 ctx.logger(), ctx.api(), WhitelistMirrorService.openMirror(ctx, atOpen), settings);
@@ -267,6 +271,21 @@ public final class HeimdallWhitelistModule
         });
     }
 
+    /** Says so once per value, since the settings are read again on every push. */
+    private void warnIfOutageHoldClamped(ModuleContext ctx, WhitelistSettings now) {
+        long requested = now.requestedOutageHoldHours();
+        if (requested == now.outageHoldHours()) {
+            clampedOutageHoldHours = null;
+            return;
+        }
+        Long seen = Long.valueOf(requested);
+        if (!seen.equals(clampedOutageHoldHours)) {
+            clampedOutageHoldHours = seen;
+            ctx.logger().warn("outageHoldHours is " + requested + ", outside 0 to "
+                    + WhitelistSettings.MAX_OUTAGE_HOLD_HOURS + "; using " + now.outageHoldHours());
+        }
+    }
+
     /**
      * Says so when a setting that is fixed at mirror-open time has been changed.
      *
@@ -275,6 +294,7 @@ public final class HeimdallWhitelistModule
      * apply and does not is worse than one that says when it will.
      */
     private void warnIfMirrorShapeChanged(ModuleContext ctx, WhitelistSettings now) {
+        warnIfOutageHoldClamped(ctx, now);
         if (now.cacheWindowMs() != openedWithCacheWindowMs
                 || now.maxExtensionHours() != openedWithMaxExtensionHours
                 || now.outageHoldHours() != openedWithOutageHoldHours) {

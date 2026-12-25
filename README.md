@@ -570,9 +570,14 @@ The default is the right choice for almost every server. Each login check is tri
 before the fallback applies. For about the first hour of an outage the mirror answers on its own.
 After that each login asks the bot first, so joining can take several seconds longer.
 
-Someone removed from the whitelist during an outage can still join until the plugin reaches the bot
-again. The 7 days are the module's `outageHoldHours` setting (168); `0` stops at the mirror's
-ordinary one-hour window. `apiFallbackMode` and `outageHoldHours` arrive with the module's settings
+**What the 7 days cost.** The mirror is as old as its last sync, which normally runs every five
+minutes. A player removed from the whitelist after the last sync, so shortly before the outage
+starts or at any time during it, can keep joining until the plugin reaches the bot again, for up to
+the full 7 days. To keep somebody out during an outage, ban them on the server.
+
+The 7 days are the module's `outageHoldHours` setting (168, at most 720); `0` stops at the mirror's
+ordinary one-hour window. That window is also all that applies when the bot is reachable but refuses
+this server's token, or the server does not know its guild yet, because neither is an outage. `apiFallbackMode` and `outageHoldHours` arrive with the module's settings
 from the bot. The dashboard has no field for either yet, so a server runs on the defaults above,
 except that one upgraded from v2 keeps the fallback mode it had.
 

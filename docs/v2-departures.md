@@ -3132,6 +3132,11 @@ until the plugin reaches the bot. The bot saying a player is not whitelisted dro
 once, so a later failure cannot admit them. Nothing is held for a player only a login confirmed, or
 with the pre-warm poll switched off, because no sync would ever prune those.
 
+A link code drops the entry too, since the bot is refusing that login. A 401 or 403 from the bot
+itself, and a server with no guild, do not use the hold: the bot is there, and the refusal is about
+this server. A 403 page from a proxy in front of the bot still counts as an outage. The bot's
+`outageHoldHours` is clamped to 0 to 720.
+
 ## Structure
 
 These change no behaviour, but they are the reason the v3 code does not look like v2's.
