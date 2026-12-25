@@ -79,6 +79,21 @@ class BukkitCommandListenerTest {
     }
 
     @Test
+    @DisplayName("the command map is asked only when something wants the other names, and once")
+    void labelsAreLookedUpLazily() {
+        List<String> asked = new ArrayList<String>();
+        CommandAttempt attempt = type(new BukkitCommandLabels(label -> {
+            asked.add(label);
+            return null;
+        }), "/msg Alex hi");
+        assertTrue(asked.isEmpty(), asked.toString());
+
+        assertEquals(Arrays.asList("tell", "w"), attempt.otherLabels());
+        attempt.otherLabels();
+        assertEquals(Collections.singletonList("msg"), asked);
+    }
+
+    @Test
     @DisplayName("an alias another plugin's command holds is not one of this command's names")
     void contestedAliasIsNotCounted() {
         register("essentials", "r", "reply");

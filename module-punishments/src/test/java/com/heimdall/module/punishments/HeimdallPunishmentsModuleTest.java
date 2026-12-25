@@ -145,7 +145,7 @@ class HeimdallPunishmentsModuleTest {
     }
 
     private static CommandAttempt attempt(String line, String... otherLabels) {
-        return CommandAttempt.of(STEVE, "Steve", line, java.util.Arrays.asList(otherLabels));
+        return CommandAttempt.of(STEVE, "Steve", line, () -> java.util.Arrays.asList(otherLabels));
     }
 
     @Test

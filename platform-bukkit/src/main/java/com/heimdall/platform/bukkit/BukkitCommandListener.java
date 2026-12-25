@@ -40,9 +40,9 @@ final class BukkitCommandListener implements Listener {
             return;
         }
         try {
-            Verdict verdict = pipeline.dispatch(
-                    CommandAttempt.of(sender.getUniqueId(), sender.getName(), event.getMessage(),
-                            labels.of(event.getMessage())));
+            final String line = event.getMessage();
+            Verdict verdict = pipeline.dispatch(CommandAttempt.of(
+                    sender.getUniqueId(), sender.getName(), line, () -> labels.of(line)));
             if (verdict.isDeny()) {
                 event.setCancelled(true);
                 messenger.send(sender, verdict.reason());
