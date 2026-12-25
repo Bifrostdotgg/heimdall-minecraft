@@ -3,6 +3,7 @@ package com.heimdall.platform.bukkit;
 import com.heimdall.core.log.HeimdallLogger;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -11,6 +12,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
+import org.bukkit.command.PluginIdentifiableCommand;
+import org.bukkit.plugin.Plugin;
 
 /**
  * The other names a typed command goes by on this server, from the server's own command map.
@@ -22,8 +25,20 @@ import org.bukkit.command.CommandMap;
  * <p>A command's own name always counts. One of its aliases counts only while that word really runs
  * this command: a plugin that asked for {@code r} and lost it to another plugin's reply command is
  * not a reply command.
+ *
+ * <p><strong>What this cannot see.</strong> Current Paper keeps vanilla commands, and commands plugins
+ * register through its Brigadier API, in a tree of its own. The command map builds a new wrapper
+ * object for one on every lookup, and the wrapper for an alias carries that alias as its own name
+ * and nothing about the command it points to. Vanilla's messaging aliases are therefore a fixed
+ * table here ({@link #VANILLA}), and an alias of a plugin's Brigadier command is matched only as
+ * typed.
  */
 final class BukkitCommandLabels {
+
+    /** Vanilla's own names for the commands that send a message, each set being one command. */
+    private static final List<List<String>> VANILLA = Collections.unmodifiableList(Arrays.asList(
+            Arrays.asList("msg", "tell", "w"),
+            Arrays.asList("teammsg", "tm")));
 
     /** What a label (lower-cased, namespace kept) runs, or {@code null}. */
     private final Function<String, Command> lookup;
@@ -48,7 +63,7 @@ final class BukkitCommandLabels {
     }
 
     /**
-     * The names {@code line}'s command goes by, or an empty list for an unknown command. Never
+     * The names {@code line}'s command goes by, or an empty list when none is known. Never
      * throws: a command object is another plugin's code, and without an answer the typed word is
      * still tested.
      */
@@ -56,15 +71,19 @@ final class BukkitCommandLabels {
         try {
             String word = firstWord(line);
             Command command = word.isEmpty() ? null : lookup.apply(word);
-            if (command == null) {
-                return Collections.emptyList();
-            }
             List<String> names = new ArrayList<String>();
+            if (pluginOf(command) == null) {
+                names.addAll(vanillaNames(word));
+            }
+            if (command == null) {
+                return names;
+            }
             names.add(command.getName());
             List<String> aliases = command.getAliases();
             if (aliases != null) {
                 for (String alias : aliases) {
-                    if (alias != null && lookup.apply(alias.toLowerCase(Locale.ROOT)) == command) {
+                    if (alias != null
+                            && same(lookup.apply(alias.toLowerCase(Locale.ROOT)), command)) {
                         names.add(alias);
                     }
                 }
@@ -73,6 +92,41 @@ final class BukkitCommandLabels {
         } catch (Throwable broken) {
             return Collections.emptyList();
         }
+    }
+
+    /**
+     * Whether two lookups found one command. Usually the same object. Where the map builds a
+     * wrapper per lookup it never is, so then: the same kind of object, of the same name, declared
+     * by the same plugin.
+     */
+    private static boolean same(Command found, Command command) {
+        if (found == command) {
+            return true;
+        }
+        return found != null && command != null
+                && found.getClass() == command.getClass()
+                && withoutNamespace(found.getName()).equals(withoutNamespace(command.getName()))
+                && pluginOf(found) == pluginOf(command);
+    }
+
+    /** The plugin that says it declared this command, or {@code null}: vanilla never has one. */
+    private static Plugin pluginOf(Command command) {
+        return command instanceof PluginIdentifiableCommand
+                ? ((PluginIdentifiableCommand) command).getPlugin() : null;
+    }
+
+    private static List<String> vanillaNames(String word) {
+        String name = withoutNamespace(word);
+        for (List<String> names : VANILLA) {
+            if (names.contains(name)) {
+                return names;
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    private static String withoutNamespace(String name) {
+        return name.substring(name.lastIndexOf(':') + 1).toLowerCase(Locale.ROOT);
     }
 
     private static String firstWord(String line) {

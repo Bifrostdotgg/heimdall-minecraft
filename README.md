@@ -244,12 +244,18 @@ runbook is in the docs:
 
 **Mutes.** A muted player sees the full mute screen once per mute each session, and a one-line
 reminder after that. They also cannot run the commands on the blocked list (editable on the
-dashboard). An entry blocks that command, its namespaced form, every other name the server runs the
-same command under (`msg` also blocks `/m` and `/pm` where EssentialsX provides them) and anything
-typed after it, a whole word at a time: `ch send` blocks `/ch send hi` but not `/ch join`, and `me`
-does not block `/menu`. The dashboard's default list is `msg`, `tell`, `me`, `r`, `whisper` and `w`;
-if the bot sends no list, the plugin also blocks `teammsg`, `tm`, `mail` and `helpop`. Shortcuts
-defined in the server's `commands.yml` are separate commands, so list those yourself.
+dashboard). An entry blocks that command, its namespaced form and anything typed after it, a whole word at a
+time: `ch send` blocks `/ch send hi` but not `/ch join`, and `me` does not block `/menu`. It also
+blocks the command's other names, in two cases only:
+
+- Commands a plugin declares in its `plugin.yml` or registers in the classic way: `msg` also blocks
+  `/m` and `/pm` where EssentialsX provides them.
+- Two vanilla commands: `msg`, `tell` and `w` count as one, and so do `teammsg` and `tm`.
+
+List every other name yourself. That means other vanilla aliases, aliases of commands a plugin
+registers through Paper's newer Brigadier command API, and shortcuts defined in the server's
+`commands.yml`. The dashboard's default list is `msg`, `tell`, `me`, `r`, `whisper` and `w`; if the
+bot sends no list, the plugin also blocks `teammsg`, `tm`, `mail` and `helpop`.
 
 **Freezes.** A frozen player cannot move (looking around is fine), interact, break or place
 blocks, drop, pick up or move items, throw, shoot, eat, ride, or run commands, and cannot take or

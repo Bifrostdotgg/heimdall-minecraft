@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.plugin.Plugin;
@@ -85,6 +86,63 @@ class BukkitCommandListenerTest {
 
         assertEquals(Collections.singletonList("wild"), type("/rtp").otherLabels());
         assertEquals(Collections.singletonList("r"), type("/reply hi").otherLabels());
+    }
+
+    /** Something the map wraps afresh per lookup, which only knows the word it was looked up by. */
+    private static final class Wrapper extends Command implements PluginIdentifiableCommand {
+
+        private final Plugin plugin;
+
+        Wrapper(Plugin plugin, String name, String... aliases) {
+            super(name, "", "", Arrays.asList(aliases));
+            this.plugin = plugin;
+        }
+
+        @Override
+        public Plugin getPlugin() {
+            return plugin;
+        }
+
+        @Override
+        public boolean execute(CommandSender sender, String label, String[] args) {
+            return true;
+        }
+    }
+
+    @Test
+    @DisplayName("vanilla's messaging aliases go together where the map wraps each lookup")
+    void vanillaAliasesFromFreshWrappers() {
+        BukkitCommandLabels labels = new BukkitCommandLabels(label -> new Wrapper(null, label));
+
+        assertEquals(Arrays.asList("msg", "w"), type(labels, "/tell Alex hi").otherLabels());
+        assertEquals(Arrays.asList("tell", "w"), type(labels, "/minecraft:msg Alex hi").otherLabels());
+        assertEquals(Collections.singletonList("teammsg"), type(labels, "/tm hi").otherLabels());
+        assertTrue(type(labels, "/spawn").otherLabels().isEmpty());
+        assertEquals(Collections.singletonList("tm"),
+                type(new BukkitCommandLabels(label -> null), "/teammsg hi").otherLabels(),
+                "with no command map a vanilla command cannot be looked up at all");
+    }
+
+    @Test
+    @DisplayName("a fresh wrapper per lookup is matched by name and declaring plugin")
+    void freshWrappersAreMatchedByNameAndPlugin() {
+        Plugin chat = mock(Plugin.class);
+        Plugin town = mock(Plugin.class);
+        BukkitCommandLabels labels = new BukkitCommandLabels(label -> {
+            switch (label) {
+                case "tm":
+                case "townmap":
+                    return new Wrapper(town, "townmap", "tm", "c", "t");
+                case "c":
+                    return new Wrapper(chat, "townmap");
+                default:
+                    return new Wrapper(chat, label);
+            }
+        });
+
+        assertEquals(Collections.singletonList("townmap"), type(labels, "/tm").otherLabels(),
+                "a plugin's own tm is not vanilla's, and c and t run something else");
+        assertEquals(Collections.singletonList("tm"), type(labels, "/townmap").otherLabels());
     }
 
     @Test
