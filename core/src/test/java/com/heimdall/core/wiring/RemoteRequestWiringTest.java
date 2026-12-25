@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.heimdall.core.config.ServerRole;
 import com.heimdall.core.json.Envelope;
 import com.heimdall.core.json.Payload;
+import com.heimdall.core.log.LogLevel;
 import com.heimdall.core.log.RecordingLogger;
 import com.heimdall.core.platform.PlayerHandle;
 import com.heimdall.core.testing.FakePlatform;
@@ -52,6 +53,9 @@ class RemoteRequestWiringTest {
     private final RecordingLogger logger = new RecordingLogger(true);
     private final RecordingTunnelBus tunnel = new RecordingTunnelBus();
 
+    /** Why this server refuses console commands, or null while it allows them. */
+    private volatile String refusal;
+
     @TempDir
     Path dataDir;
 
@@ -77,7 +81,7 @@ class RemoteRequestWiringTest {
     }
 
     private Registration install(FakePlatform platform) {
-        return RemoteRequestWiring.install(logger, platform, tunnel, INLINE, scheduler);
+        return RemoteRequestWiring.install(logger, platform, tunnel, INLINE, scheduler, () -> refusal);
     }
 
     /** Waits for a condition rather than sleeping a fixed time, so a loaded runner is not flaky. */
@@ -135,7 +139,7 @@ class RemoteRequestWiringTest {
     @DisplayName("every handler names an executor rather than taking the reading thread")
     void handlersAreSubscribedOnTheGivenExecutor() {
         RemoteRequestWiring.install(
-                logger, platform(ServerRole.STANDALONE), tunnel, INLINE, scheduler);
+                logger, platform(ServerRole.STANDALONE), tunnel, INLINE, scheduler, () -> refusal);
 
         // The two-argument subscribe() would also land on heimdall-io, so this is not about which
         // pool; it is that install() decides at all. A handler left on the socket's reading thread
@@ -160,7 +164,7 @@ class RemoteRequestWiringTest {
         };
         CompletableFuture<String> pending = new CompletableFuture<String>();
         FakePlatform platform = platform(ServerRole.STANDALONE).dispatchAnswering(pending);
-        RemoteRequestWiring.install(logger, platform, tunnel, named, scheduler);
+        RemoteRequestWiring.install(logger, platform, tunnel, named, scheduler, () -> refusal);
 
         tunnel.push(Envelope.of("req-async", "run_command",
                 Payload.builder().put("command", "say hi").build()));
@@ -365,6 +369,43 @@ class RemoteRequestWiringTest {
                 Payload.builder().put("command", "boom").build()));
 
         assertTrue(onlyReply("command_result").payload().string("output", "").contains("the plugin threw"));
+    }
+
+    @Test
+    @DisplayName("a server that refuses remote commands runs nothing and says why")
+    void aRefusedCommandIsAnswered() {
+        FakePlatform platform = platform(ServerRole.STANDALONE);
+        install(platform);
+        refusal = "remoteCommands is off in bootstrap.yml";
+
+        tunnel.push(Envelope.of("req-9", "run_command",
+                Payload.builder().put("command", "op Steve").build()));
+
+        assertEquals(0, platform.dispatchedCommands().size());
+        RecordingTunnelBus.Sent reply = onlyReply("command_result");
+        assertEquals("req-9", reply.requestId());
+        assertEquals("remote commands are disabled on this server: remoteCommands is off in "
+                + "bootstrap.yml", reply.payload().string("output", ""));
+        assertTrue(logger.logged(LogLevel.INFO, "refused a console command from the dashboard: op Steve"),
+                logger.records().toString());
+    }
+
+    @Test
+    @DisplayName("every remote command is logged on one line, with its actor when the bot names one")
+    void aCommandIsLogged() {
+        FakePlatform platform = platform(ServerRole.STANDALONE);
+        install(platform);
+
+        tunnel.push(Envelope.of("req-10", "run_command", Payload.builder()
+                .put("command", "say hi\nfake log line").put("actor", "Adam (1234)").build()));
+        tunnel.push(Envelope.of("req-11", "run_command",
+                Payload.builder().put("command", "list").build()));
+
+        assertTrue(logger.logged(LogLevel.INFO,
+                "console command from the dashboard by Adam (1234): say hi fake log line"),
+                logger.records().toString());
+        assertTrue(logger.logged(LogLevel.INFO, "console command from the dashboard: list"));
+        assertEquals(2, platform.dispatchedCommands().size());
     }
 
     // ── probe_player ─────────────────────────────────────────────────────────

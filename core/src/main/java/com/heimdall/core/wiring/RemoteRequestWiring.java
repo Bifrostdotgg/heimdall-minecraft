@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /**
  * The three questions the dashboard asks a server directly, and the promise that all three are
@@ -68,10 +69,10 @@ import java.util.function.BiConsumer;
  * guild that switches off console <em>streaming</em> would find the console <em>command box</em> had
  * stopped working, with the dashboard still offering it. See departure D71.
  *
- * <p>The corollary is that nothing here reads {@code ModuleConfig.enabled()} and no handler can
- * answer "module disabled" — there is no module to be disabled. The one thing a
- * {@code capabilities}-style gate would buy is the ability to refuse, and refusing a question v2
- * always answered is not an improvement.
+ * <p>The corollary is that nothing here reads {@code ModuleConfig.enabled()}. {@code run_command} is
+ * still the server owner's to refuse, with the two switches the bot cannot change: {@code
+ * remoteCommands: false} in {@code bootstrap.yml}, and {@code /hd disable console}. A refused
+ * command is answered with the reason, like everything else here.
  *
  * <h2>Threading</h2>
  *
@@ -135,6 +136,8 @@ public final class RemoteRequestWiring {
      *     {@code heimdall-sched} can be held for a moment by a blocking whitelist sync, which would
      *     make a deadline fire late — late is a tolerable degradation of a bound whose purpose is to
      *     replace <em>never</em>.
+     * @param commandRefusal asked before each console command: why this server does not run them, or
+     *     {@code null} when it does
      * @return one handle that unsubscribes all three, closed with the runtime
      */
     public static Registration install(
@@ -142,12 +145,14 @@ public final class RemoteRequestWiring {
             PlatformFacade platform,
             TunnelBus tunnel,
             Executor io,
-            ScheduledExecutorService scheduler) {
+            ScheduledExecutorService scheduler,
+            Supplier<String> commandRefusal) {
         List<Registration> handles = new ArrayList<Registration>(3);
         handles.add(tunnel.subscribe(
                 GET_PLAYERS, new PlayerListHandler(logger, platform, tunnel), io));
         handles.add(tunnel.subscribe(
-                RUN_COMMAND, new RunCommandHandler(logger, platform, tunnel, io), io));
+                RUN_COMMAND, new RunCommandHandler(
+                        logger, platform, tunnel, io, commandRefusal), io));
         handles.add(tunnel.subscribe(
                 PROBE_PLAYER, new ProbePlayerHandler(logger, platform, tunnel, io, scheduler), io));
         return combine(handles);
@@ -295,11 +300,15 @@ public final class RemoteRequestWiring {
      *
      * <h2>Who is allowed to run this</h2>
      *
-     * <p>Nobody is checked here, and that is not an oversight. The bot gates the dashboard route on
+     * <p>No person is checked here, and that is not an oversight. The bot gates the dashboard route on
      * its own {@code useWebSocket} permission before the frame is ever sent, and the tunnel is
      * HMAC-authenticated on the upgrade — a frame arriving on it came from the bot that holds this
      * server's key. Re-deciding the question with a second, weaker rule inside the plugin would only
      * create somewhere for the two answers to disagree. Same trust boundary as v2's.
+     *
+     * <p>What is checked is whether the server's owner allows remote commands at all, which is a
+     * local decision and not about who is asking. Every command is also logged here, run or refused,
+     * so the server has its own record: with {@code actor} from the frame when the bot sends one.
      *
      * <h2>An unknown command is reported, not acknowledged</h2>
      *
@@ -310,17 +319,25 @@ public final class RemoteRequestWiring {
      */
     static final class RunCommandHandler implements TunnelMessageHandler {
 
+        private static final int MAX_LOGGED = 500;
+
         private final HeimdallLogger logger;
         private final PlatformFacade platform;
         private final TunnelBus tunnel;
         private final Executor io;
+        private final Supplier<String> refusal;
 
         RunCommandHandler(
-                HeimdallLogger logger, PlatformFacade platform, TunnelBus tunnel, Executor io) {
+                HeimdallLogger logger,
+                PlatformFacade platform,
+                TunnelBus tunnel,
+                Executor io,
+                Supplier<String> refusal) {
             this.logger = logger;
             this.platform = platform;
             this.tunnel = tunnel;
             this.io = io;
+            this.refusal = refusal;
         }
 
         @Override
@@ -334,6 +351,17 @@ public final class RemoteRequestWiring {
                 answer(id, "no command was given");
                 return;
             }
+
+            String actor = loggable(envelope.payload().string("actor", ""));
+            String sent = "console command from the dashboard"
+                    + (actor.isEmpty() ? "" : " by " + actor) + ": " + loggable(command);
+            String notAllowed = refusal.get();
+            if (notAllowed != null) {
+                logger.info("refused a " + sent + " (" + notAllowed + ")");
+                answer(id, "remote commands are disabled on this server: " + notAllowed);
+                return;
+            }
+            logger.info(sent);
 
             CompletableFuture<String> dispatched;
             try {
@@ -358,6 +386,12 @@ public final class RemoteRequestWiring {
                     answer(id, describe(command, acknowledgement, failure));
                 }
             }, io);
+        }
+
+        /** On one line and of bounded length, so what arrived cannot pass for other log entries. */
+        private static String loggable(String text) {
+            String line = Strings.trimToEmpty(text).replaceAll("[\\p{Cntrl}\u2028\u2029]", " ");
+            return line.length() <= MAX_LOGGED ? line : line.substring(0, MAX_LOGGED) + "...";
         }
 
         /** What the operator is told, for each of the three ways a dispatch can end. */

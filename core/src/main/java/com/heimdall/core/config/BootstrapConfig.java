@@ -99,6 +99,13 @@ public final class BootstrapConfig {
      */
     private final boolean announcementsEnabled;
 
+    /**
+     * Whether a console command sent from the dashboard may run on this server. Default true; false
+     * is the server owner's refusal. Local because it is a limit on what the bot may do here, so the
+     * bot must not be able to lift it.
+     */
+    private final boolean remoteCommands;
+
     /** The repository official releases come from; mirrors {@code DownloadPolicy}'s constant. */
     public static final String OFFICIAL_RELEASE_REPO = "Bifrostdotgg/heimdall-minecraft";
 
@@ -163,6 +170,7 @@ public final class BootstrapConfig {
                 ? OFFICIAL_RELEASE_REPO : builder.updatesReleaseRepo.trim();
         this.updatesAuto = Strings.trimToEmpty(builder.updatesAuto).toLowerCase(java.util.Locale.ROOT);
         this.announcementsEnabled = builder.announcementsEnabled;
+        this.remoteCommands = builder.remoteCommands;
         this.disabledModules = Strings.trimToEmpty(builder.disabledModules);
         this.guildId = Strings.trimToEmpty(builder.guildId);
         this.instanceFingerprint = Strings.trimToEmpty(builder.instanceFingerprint);
@@ -200,6 +208,7 @@ public final class BootstrapConfig {
                 .updatesReleaseRepo(updatesReleaseRepo)
                 .updatesAuto(updatesAuto)
                 .announcementsEnabled(announcementsEnabled)
+                .remoteCommands(remoteCommands)
                 .disabledModules(disabledModules)
                 .instanceFingerprint(instanceFingerprint)
                 .learnedRole(learnedRole)
@@ -301,6 +310,11 @@ public final class BootstrapConfig {
         return announcementsEnabled;
     }
 
+    /** Whether console commands sent from the dashboard may run here. See the field. */
+    public boolean remoteCommands() {
+        return remoteCommands;
+    }
+
     public boolean usesOfficialReleaseRepo() {
         return OFFICIAL_RELEASE_REPO.equalsIgnoreCase(updatesReleaseRepo);
     }
@@ -391,6 +405,7 @@ public final class BootstrapConfig {
                 && updatesReleaseRepo.equals(that.updatesReleaseRepo)
                 && updatesAuto.equals(that.updatesAuto)
                 && announcementsEnabled == that.announcementsEnabled
+                && remoteCommands == that.remoteCommands
                 && role == that.role
                 && learnedRole == that.learnedRole
                 && identityCheck == that.identityCheck
@@ -422,6 +437,7 @@ public final class BootstrapConfig {
         result = 31 * result + updatesReleaseRepo.hashCode();
         result = 31 * result + updatesAuto.hashCode();
         result = 31 * result + (announcementsEnabled ? 1 : 0);
+        result = 31 * result + (remoteCommands ? 1 : 0);
         result = 31 * result + disabledModules.hashCode();
         result = 31 * result + guildId.hashCode();
         return result;
@@ -447,6 +463,7 @@ public final class BootstrapConfig {
                 + ", updatesReleaseRepo=" + updatesReleaseRepo
                 + ", updatesAuto='" + updatesAuto
                 + "', announcementsEnabled=" + announcementsEnabled
+                + ", remoteCommands=" + remoteCommands
                 + "}";
     }
 
@@ -477,6 +494,7 @@ public final class BootstrapConfig {
         private String updatesReleaseRepo = OFFICIAL_RELEASE_REPO;
         private String updatesAuto = "";
         private boolean announcementsEnabled = true;
+        private boolean remoteCommands = true;
         private String disabledModules = "";
         private String guildId = "";
         private String instanceFingerprint = "";
@@ -561,6 +579,12 @@ public final class BootstrapConfig {
         /** See {@link BootstrapConfig#announcementsEnabled()}. */
         public Builder announcementsEnabled(boolean value) {
             this.announcementsEnabled = value;
+            return this;
+        }
+
+        /** See {@link BootstrapConfig#remoteCommands()}. */
+        public Builder remoteCommands(boolean value) {
+            this.remoteCommands = value;
             return this;
         }
 

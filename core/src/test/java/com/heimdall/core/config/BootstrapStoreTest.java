@@ -197,6 +197,21 @@ class BootstrapStoreTest {
     }
 
     @Test
+    @DisplayName("remote commands default on, round-trip off, and an unreadable value means off")
+    void remoteCommands(@TempDir Path dir) throws IOException {
+        write(dir, "serverId: survival\n");
+        BootstrapConfig absent = storeIn(dir).load();
+        assertTrue(absent.remoteCommands(), "a file from before the key keeps working as it did");
+
+        storeIn(dir).save(absent.toBuilder().remoteCommands(false).build());
+        assertTrue(read(dir).contains("remoteCommands: false"), read(dir));
+        assertFalse(storeIn(dir).load().remoteCommands());
+
+        write(dir, "serverId: survival\nremoteCommands: flase\n");
+        assertFalse(storeIn(dir).load().remoteCommands());
+    }
+
+    @Test
     @DisplayName("a hand-typed bare off is the off mode, not unset")
     void bareOffIsTheOffMode(@TempDir Path dir) throws IOException {
         write(dir, "serverId: survival\nupdatesAuto: off\n");

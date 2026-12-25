@@ -1088,7 +1088,8 @@ a log line failing must not be what stops a server booting.
 point, unconditionally, whenever the tunnel was up. v2 had no module system, so there was nothing
 that could have switched them off.
 **v3:** the same three are subscribed by `RemoteRequestWiring`, called once from
-`HeimdallRuntime.start()`. **No module owns any of them and no toggle can turn one off.**
+`HeimdallRuntime.start()`. **No module owns any of them and no dashboard toggle can turn one off.**
+The server's owner can refuse `run_command` locally; see the first consequence below.
 
 `update` in `UpdateWiring` is the same *category* — a property of having a tunnel rather than a
 feature a guild opts into — but not the same placement, and the difference is worth not blurring:
@@ -1111,8 +1112,13 @@ These are properties of **having a tunnel**, so they are wired where the tunnel 
 
 Consequences worth stating, because they are what a future reader will want to re-litigate:
 
-- **No handler can answer "module disabled".** There is no module, so the case cannot arise. The only
-  thing a capability gate would buy here is the ability to refuse a question v2 always answered.
+- **`run_command` has two local off switches, and both answer.** `remoteCommands: false` in
+  `bootstrap.yml`, and `/hd disable console`, because someone who switches the console module off on
+  the server itself expects the dashboard to have no console there. Both live on the server, so the
+  bot cannot lift them, and the reply says the command was refused rather than leaving the request to
+  time out. An unreadable `remoteCommands` value counts as off. The dashboard's own console toggle
+  still controls only the stream, for the reason above. Every command is logged on the server, with
+  the frame's optional `actor` when the bot sends one.
 - **They are subscribed before `start()`'s not-configured early return.** Subscriptions live on the
   client rather than on a socket, so they survive every reconnect and are already in place when
   `/hd setup` brings a tunnel up without a restart — departure D56's shape again.

@@ -46,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Everything the plugin is, assembled once, in an order that has to be right.
@@ -116,6 +117,9 @@ import java.util.concurrent.TimeUnit;
  * tunnel.
  */
 public final class HeimdallRuntime implements AutoCloseable {
+
+    /** {@code module-console}'s id. Spelled here because core does not depend on the modules. */
+    private static final String CONSOLE_MODULE_ID = "console";
 
     private final HeimdallLogger logger;
     private final PlatformFacade platform;
@@ -413,7 +417,13 @@ public final class HeimdallRuntime implements AutoCloseable {
         // already in place when /hd setup brings a tunnel up without a restart. Not a module,
         // because none of the three is a feature a guild opts into — see RemoteRequestWiring.
         registrations.add(RemoteRequestWiring.install(
-                logger, platform, tunnel, executors.io(), executors.scheduler()));
+                logger, platform, tunnel, executors.io(), executors.scheduler(),
+                new Supplier<String>() {
+                    @Override
+                    public String get() {
+                        return remoteCommandRefusal();
+                    }
+                }));
         // /linkdiscord and /link, for the same reason and in the same place: linking is a property
         // of having a bot to talk to, and whitelist, role sync, punishments and the bridge all
         // depend on it, so it must not vanish with whichever module used to register it. Before the
@@ -698,6 +708,23 @@ public final class HeimdallRuntime implements AutoCloseable {
     /** The module ids currently switched off locally. */
     public Set<String> locallyDisabledModules() {
         return modules.locallyDisabled();
+    }
+
+    /**
+     * Why this server's owner does not allow console commands from the dashboard, or {@code null}
+     * when they do. Read per command, so {@code /hd disable} and {@code /hd reload} apply at once.
+     *
+     * <p>Only the two local switches. The dashboard's own console toggle controls the log stream,
+     * and a guild that has that off can still be using the command box.
+     */
+    private String remoteCommandRefusal() {
+        if (!bootstrap.remoteCommands()) {
+            return "remoteCommands is off in bootstrap.yml";
+        }
+        if (modules.locallyDisabled().contains(CONSOLE_MODULE_ID)) {
+            return "the console module is disabled here with /" + commandLabel + " disable";
+        }
+        return null;
     }
 
     private static Set<String> parseModuleIds(String spaceSeparated) {

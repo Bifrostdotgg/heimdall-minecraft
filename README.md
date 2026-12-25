@@ -132,12 +132,24 @@ shows what is running.
 | `punishments` | Bans, mutes, warns and kicks, in the mode the dashboard sets |
 | `offenses` | `/offend` and its escalation tiers |
 | `bridge` | Chat, joins, leaves and deaths to Discord, and Discord messages back in game |
-| `console` | Streams the server console to the dashboard and runs commands from it |
+| `console` | Streams the server console to the dashboard |
 | `health` | TPS, memory and player counts for the dashboard |
 
 `/hd disable <module>` and `/hd enable <module>` are a local override that wins over the dashboard
 until you clear it, and works while the bot is unreachable. `/hd disable` on its own turns off the
 whitelist: the "let everyone in now" switch.
+
+### Console commands from the dashboard
+
+Members with the right dashboard permission can run console commands on a connected server, whether
+or not the dashboard has the `console` module on. Two local switches refuse them, and the dashboard
+cannot change either: `/hd disable console`, which also stops the console stream, or
+`remoteCommands: false` in `bootstrap.yml` followed by `/hd reload`, which stops only the commands.
+Whoever sends one is told it is disabled on this server. Every command is written to the server log,
+run or refused.
+
+Neither switch covers the commands Heimdall's own features run: the punishment command of an
+`/offend` tier, and lifting a ban or mute in LiteBans when it is revoked in Heimdall.
 
 ### Account linking
 
@@ -469,13 +481,14 @@ updatesNotifyAdmins: true
 updatesCheckIntervalHours: 12     # minimum 1
 updatesAuto: ""                   # off | restart | empty | live, set by /hd autoupdate
 announcementsEnabled: true        # the signed announcement feed, see Updates
+remoteCommands: true              # false refuses console commands sent from the dashboard
 disabledModules: ""               # set by /hd enable and /hd disable
 instanceFingerprint: "..."        # written by the plugin
 guildIdCache: "..."               # written by the plugin
 ```
 
 The settings here are the ones that have to work before the dashboard can be reached: the login
-timing, the update checker, debug logging and the local module override. Do not hand-edit the
+timing, the update checker, debug logging, and the local module and remote command switches. Do not hand-edit the
 token, ids or fingerprint. After editing anything else, `/hd reload` applies it, except `role`
 and `updatesCheckIntervalHours`, which need a restart.
 
