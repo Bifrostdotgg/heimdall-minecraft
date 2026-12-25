@@ -23,11 +23,14 @@ final class BukkitCommandListener implements Listener {
     private final HeimdallLogger logger;
     private final CommandPipeline pipeline;
     private final BukkitMessenger messenger;
+    private final BukkitCommandLabels labels;
 
-    BukkitCommandListener(HeimdallLogger logger, CommandPipeline pipeline, BukkitMessenger messenger) {
+    BukkitCommandListener(HeimdallLogger logger, CommandPipeline pipeline, BukkitMessenger messenger,
+            BukkitCommandLabels labels) {
         this.logger = logger;
         this.pipeline = pipeline;
         this.messenger = messenger;
+        this.labels = labels;
     }
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
@@ -38,7 +41,8 @@ final class BukkitCommandListener implements Listener {
         }
         try {
             Verdict verdict = pipeline.dispatch(
-                    CommandAttempt.of(sender.getUniqueId(), sender.getName(), event.getMessage()));
+                    CommandAttempt.of(sender.getUniqueId(), sender.getName(), event.getMessage(),
+                            labels.of(event.getMessage())));
             if (verdict.isDeny()) {
                 event.setCancelled(true);
                 messenger.send(sender, verdict.reason());

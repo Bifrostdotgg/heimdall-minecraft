@@ -437,7 +437,8 @@ final class BukkitBootstrap {
         listen(chat);
         chatListener = chat;
         logger.debug(() -> "chat relay: Paper chat hook " + chat.modernState());
-        listen(new BukkitCommandListener(logger, runtime.commandPipeline(), platform.messenger()));
+        listen(new BukkitCommandListener(logger, runtime.commandPipeline(), platform.messenger(),
+                BukkitCommandLabels.create(logger)));
         listen(new BukkitPunishmentGuard(logger));
         // Phase 1c deliberately shipped no join/quit listeners rather than dead ones; the whitelist
         // mirror's extension windows are the first real consumer and arrive in 1d. See seam S1.

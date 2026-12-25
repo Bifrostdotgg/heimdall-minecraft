@@ -14,7 +14,8 @@ import java.util.Locale;
 final class PunishmentSettings {
 
     static final List<String> DEFAULT_BLOCKED = Collections.unmodifiableList(
-            Arrays.asList("msg", "tell", "me", "r", "whisper", "w"));
+            Arrays.asList("msg", "tell", "me", "r", "whisper", "w",
+                    "teammsg", "tm", "mail", "helpop"));
 
     /** Wire key: ban a player who logs out while frozen. Matches the bot's punishmentModule.ts. */
     static final String KEY_FREEZE_LOGOUT_BAN = "freezeLogoutBan";
@@ -126,6 +127,24 @@ final class PunishmentSettings {
         if (line.isEmpty()) return false;
         for (String entry : blockedCommands) {
             if (line.equals(entry) || line.startsWith(entry + " ")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a muted player may not run this command, under the name they typed or any other name
+     * the server has for it: {@code /m hi} is blocked by {@code msg} where {@code m} is an alias of
+     * it. The typed words are always tested, so an entry naming something the server cannot resolve
+     * keeps working. What follows the first word is the same under every name.
+     */
+    boolean blocksCommand(CommandAttempt attempt) {
+        if (blocksCommand(attempt.raw())) return true;
+        if (attempt.otherLabels().isEmpty()) return false;
+        String line = commandWords(attempt.raw());
+        int space = line.indexOf(' ');
+        String rest = space < 0 ? "" : line.substring(space);
+        for (String label : attempt.otherLabels()) {
+            if (blocksCommand(label + rest)) return true;
         }
         return false;
     }

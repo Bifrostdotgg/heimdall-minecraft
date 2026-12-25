@@ -1651,7 +1651,7 @@ public final class HeimdallPunishmentsModule implements HeimdallModule, Punishme
         if (!muted) return Verdict.abstain();
         PunishmentSettings settings = PunishmentSettings.from(context.config());
         if (!settings.replaceMode()) return Verdict.abstain();
-        if (settings.blocksCommand(attempt.raw())) {
+        if (settings.blocksCommand(attempt)) {
             Component notice = muteNotice(attempt.senderUuid(), mute, settings);
             alertStaff(attempt.senderUuid(), attempt.senderName(), mute, true, attempt.raw());
             return Verdict.deny(notice);

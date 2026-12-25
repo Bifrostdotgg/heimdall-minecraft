@@ -113,6 +113,42 @@ class HeimdallPunishmentsModuleTest {
     }
 
     @Test
+    @DisplayName("a blocked entry covers every name the server runs the command under")
+    void blockedCommandsMatchOtherLabels() {
+        PunishmentSettings defaults = PunishmentSettings.from(
+                com.heimdall.core.remoteconfig.ModuleConfig.absent());
+        assertTrue(defaults.blocksCommand(attempt("/m Alex hi", "msg", "pm")));
+        assertTrue(defaults.blocksCommand(attempt("/essentials:reply hi", "r")));
+        assertTrue(defaults.blocksCommand(attempt("/action waves", "me")));
+        assertTrue(defaults.blocksCommand(attempt("/msg Alex hi")), "typed text alone still counts");
+        assertTrue(defaults.blocksCommand(attempt("/tm hi")));
+        assertFalse(defaults.blocksCommand(attempt("/rtp", "wild")));
+
+        try (PunishmentsHarness harness = new PunishmentsHarness(dataDir, ServerRole.STANDALONE)) {
+            harness.enableWith(Payload.builder()
+                    .put("mode", "replace")
+                    .put("ipSalt", "replace-salt")
+                    .putStrings("blockedCommands", java.util.Arrays.asList("ch send"))
+                    .build());
+            ActivePunishment mute = new ActivePunishment();
+            mute.id = "mute-3";
+            mute.type = "mute";
+            mute.targetUuid = STEVE.toString();
+            mute.targetName = "Steve";
+            harness.module.mirrorForTest().record("mute:" + STEVE, mute);
+
+            assertTrue(harness.commandPipeline.dispatch(attempt("/channel send hi", "ch")).isDeny());
+            assertFalse(harness.commandPipeline.dispatch(attempt("/channel join x", "ch")).isDeny());
+            assertFalse(harness.commandPipeline.dispatch(attempt("/tm hi")).isDeny(),
+                    "an edited list is used as it is");
+        }
+    }
+
+    private static CommandAttempt attempt(String line, String... otherLabels) {
+        return CommandAttempt.of(STEVE, "Steve", line, java.util.Arrays.asList(otherLabels));
+    }
+
+    @Test
     @DisplayName("a blocked entry covers what is typed after it, a whole word at a time")
     void blockedCommandsMatchWordPrefixes() {
         try (PunishmentsHarness harness = new PunishmentsHarness(dataDir, ServerRole.STANDALONE)) {
