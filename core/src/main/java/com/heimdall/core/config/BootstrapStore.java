@@ -17,6 +17,8 @@ import java.util.Set;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.composer.ComposerException;
+import org.yaml.snakeyaml.constructor.ConstructorException;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
@@ -502,16 +504,35 @@ public final class BootstrapStore {
     }
 
     /**
-     * What is wrong and on which line, without SnakeYAML's own message: that quotes the lines
-     * around the problem, and in this file one of them is the token.
+     * What is wrong and where, in fixed words. Nothing SnakeYAML says is repeated: its message quotes
+     * the lines around the problem, its shorter "problem" can quote a value, and in this file one of
+     * those is the token.
      */
     private static String parseProblem(Exception e) {
-        if (e instanceof MarkedYAMLException) {
-            MarkedYAMLException marked = (MarkedYAMLException) e;
-            Mark mark = marked.getProblemMark();
-            return marked.getProblem() + (mark == null ? "" : " at line " + (mark.getLine() + 1));
+        if (!(e instanceof MarkedYAMLException)) {
+            return "it is not valid YAML (" + e.getClass().getSimpleName() + ")";
         }
-        return "it is not valid YAML (" + e.getClass().getSimpleName() + ")";
+        MarkedYAMLException marked = (MarkedYAMLException) e;
+        if (e instanceof ComposerException) {
+            return "it uses a YAML alias or a second document, which this file cannot have"
+                    + place(marked.getProblemMark());
+        }
+        if (e instanceof ConstructorException) {
+            return "it uses a YAML tag, key or merge that cannot be read"
+                    + place(marked.getProblemMark());
+        }
+        String broken = "it is not valid YAML, often a missing colon, a missing space after one, or "
+                + "an unclosed quote or bracket";
+        // Where the broken part starts, when the parser says: it only notices a line without a colon
+        // once it is past it.
+        return marked.getContextMark() != null
+                ? broken + place(marked.getContextMark())
+                : broken + place(marked.getProblemMark()) + ", or the line before it";
+    }
+
+    private static String place(Mark mark) {
+        return mark == null
+                ? "" : ", at line " + (mark.getLine() + 1) + ", column " + (mark.getColumn() + 1);
     }
 
     /**

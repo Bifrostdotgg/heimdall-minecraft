@@ -309,6 +309,29 @@ class BootstrapStoreTest {
     }
 
     @Test
+    @DisplayName("a parse problem names the line and column and repeats nothing from the file")
+    void parseProblemQuotesNothing(@TempDir Path dir) throws IOException {
+        String[][] cases = {
+                {"serverId: x\ntoken: *hmdl_abc123\n", "line 2, column 8"},
+                {"serverId: x\ntoken: !hmdl_abc123 y\n", "line 2, column 8"},
+                {"token: hmdl_abc123\ndebug true\nserverId: x\n", "line 2, column 1"},
+                {"debug true\ntoken: hmdl_abc123\n", "line 2, column 6, or the line before"},
+                {"token: \"hmdl_abc123\nserverId: x\n", "line 1, column 8"},
+                {"timeoutMs: !!int hmdl_abc123\n", "not valid YAML"}};
+        for (String[] broken : cases) {
+            write(dir, broken[0]);
+            BootstrapStore store = storeIn(dir);
+            String message = assertThrows(
+                    BootstrapUnreadableException.class, store::read, broken[0]).getMessage();
+            assertTrue(message.contains(broken[1]), message);
+            assertFalse(message.contains("hmdl_abc123"), message);
+            store.load();
+            store.save(BootstrapConfig.defaults());
+        }
+        assertFalse(logger.records().toString().contains("hmdl_abc123"), logger.records().toString());
+    }
+
+    @Test
     @DisplayName("relayChatEarly is off unless the file says otherwise, and survives a save")
     void relayChatEarlyRoundTrips(@TempDir Path dir) throws IOException {
         BootstrapStore store = storeIn(dir);
