@@ -162,6 +162,27 @@ class AdminCommandTest {
         }
 
         @Test
+        @DisplayName("on a server started on a broken file, each says so, where, and what to do")
+        void brokenFileIsExplained() throws Exception {
+            runtime.close();
+            java.nio.file.Path file = dataDir.resolve("bootstrap.yml");
+            byte[] broken = "token: shhh\ndebug true\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.nio.file.Files.write(file, broken);
+            runtime = HeimdallRuntime.builder(logger, platform).bootstrapStore(store).build();
+            install();
+
+            for (String[] command : new String[][] {
+                    {"disable", "health"}, {"enable", "health"}, {"debug", "on"}}) {
+                List<String> said = say(command);
+                assertTrue(anyContains(said, "Nothing was saved"), said.toString());
+                assertTrue(anyContains(said, "line 2"), said.toString());
+                assertTrue(anyContains(said, "run /hd reload"), said.toString());
+            }
+            org.junit.jupiter.api.Assertions.assertArrayEquals(
+                    broken, java.nio.file.Files.readAllBytes(file));
+        }
+
+        @Test
         @DisplayName("disabling a module this build does not have says so")
         void unknownModule() {
             install();

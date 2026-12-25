@@ -1,5 +1,6 @@
 package com.heimdall.core.config;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,6 +12,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -430,6 +432,61 @@ class BootstrapStoreTest {
         assertEquals("https://bot.example", storeIn(dir).load().endpoint());
         assertFalse(logger.at(LogLevel.WARN).isEmpty(),
                 "losing the old file's unknown keys is worth a line");
+    }
+
+    @Test
+    @DisplayName("a save over a broken file keeps the whole old file next to it, permissions included")
+    void brokenFileIsKept(@TempDir Path dir) throws IOException {
+        Path copy = dir.resolve("bootstrap.yml.broken");
+        for (String broken : new String[] {
+                "endpoint: https://bot.example\ndebug true\ntoken: shhh\nfuture: 1\n",
+                "just-a-string\n", "# only a comment\n"}) {
+            logger.clear();
+            write(dir, broken);
+            boolean posix = Files.getFileStore(dir).supportsFileAttributeView("posix");
+            if (posix) {
+                Files.setPosixFilePermissions(dir.resolve("bootstrap.yml"),
+                        PosixFilePermissions.fromString("rw-r-----"));
+            }
+            BootstrapStore store = storeIn(dir);
+            store.save(store.load().toBuilder().debug(true).build());
+
+            assertEquals(broken, new String(Files.readAllBytes(copy), StandardCharsets.UTF_8));
+            if (posix) {
+                assertEquals("rw-r-----",
+                        PosixFilePermissions.toString(Files.getPosixFilePermissions(copy)));
+            }
+            assertEquals(1, logger.at(LogLevel.WARN).stream()
+                    .filter(line -> line.message.contains(copy.toString())).count());
+            assertTrue(storeIn(dir).load().debug());
+        }
+        try (Stream<Path> files = Files.list(dir)) {
+            assertEquals(2, files.count(), "no temp file is left");
+        }
+
+        byte[] kept = Files.readAllBytes(copy);
+        storeIn(dir).save(BootstrapConfig.defaults());
+        write(dir, "");
+        storeIn(dir).save(BootstrapConfig.defaults());
+        assertArrayEquals(kept, Files.readAllBytes(copy), "a readable or empty file is not copied");
+    }
+
+    @Test
+    @DisplayName("a broken file that cannot be copied is not overwritten")
+    void noCopyNoSave(@TempDir Path dir) throws IOException {
+        String broken = "token: shhh\ndebug true\n";
+        write(dir, broken);
+        Files.createDirectories(dir.resolve("bootstrap.yml.broken").resolve("in-the-way"));
+
+        IOException refused = assertThrows(
+                IOException.class, () -> storeIn(dir).save(BootstrapConfig.defaults()));
+
+        assertTrue(refused.getMessage().contains("could not be copied"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("line 2"), refused.getMessage());
+        assertEquals(broken, read(dir));
+        try (Stream<Path> files = Files.list(dir)) {
+            assertEquals(2, files.count(), "no temp file is left");
+        }
     }
 
     @Test

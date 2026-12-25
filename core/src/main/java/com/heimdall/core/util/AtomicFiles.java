@@ -55,7 +55,12 @@ public final class AtomicFiles {
         }
     }
 
-    private static void replace(Path temp, Path target) throws IOException {
+    /**
+     * Moves a complete {@code temp}, in the target's own directory, over {@code target}.
+     *
+     * @throws IOException if it could not replace the target
+     */
+    public static void replace(Path temp, Path target) throws IOException {
         try {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             return;

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.heimdall.core.config.BootstrapConfig;
+import com.heimdall.core.config.BootstrapNotLoadedException;
 import com.heimdall.core.config.BootstrapStore;
 import com.heimdall.core.config.BootstrapUnreadableException;
 import com.heimdall.core.config.ServerRole;
@@ -176,6 +177,57 @@ class RemoteCommandSwitchTest {
         try (HeimdallRuntime restarted = offline(dataDir)) {
             assertEquals("remoteCommands is off in bootstrap.yml", restarted.remoteCommandRefusal());
         }
+    }
+
+    @Test
+    @DisplayName("a server started on a broken file saves nothing over it until a reload reads it")
+    void brokenFileIsNotOverwritten(@TempDir Path dataDir) throws Exception {
+        String broken = "endpoint: http://127.0.0.1:9\ndebug true\ntoken: shhh\nserverId: survival\n";
+        write(dataDir, broken);
+        try (HeimdallRuntime runtime = offline(dataDir)) {
+            runtime.start();
+
+            String refused = assertThrows(BootstrapNotLoadedException.class,
+                    () -> runtime.setModuleLocallyDisabled("bridge", true)).getMessage();
+            assertTrue(refused.contains("line 2"), refused);
+            assertTrue(refused.contains("/hd reload"), refused);
+            assertThrows(BootstrapNotLoadedException.class,
+                    () -> runtime.setModuleLocallyDisabled("console", false));
+            assertThrows(BootstrapNotLoadedException.class, () -> runtime.persist(
+                    runtime.bootstrap().toBuilder().updatesAuto("empty").build()));
+            assertThrows(BootstrapNotLoadedException.class, runtime::adoptInstanceIdentity);
+            runtime.adoptGuild("111111111111111111");
+            assertEquals(broken, read(dataDir));
+            assertFalse(runtime.locallyDisabledModules().contains("bridge"));
+
+            // Fixed but not reloaded: what is running still knows nothing of the file.
+            write(dataDir, broken.replace("debug true", "debug: true"));
+            assertThrows(BootstrapNotLoadedException.class,
+                    () -> runtime.setModuleLocallyDisabled("bridge", true));
+
+            runtime.reload();
+            runtime.setModuleLocallyDisabled("bridge", true);
+            assertEquals("shhh", new BootstrapStore(logger, dataDir.resolve("bootstrap.yml"))
+                    .read().token());
+        }
+        assertFalse(Files.exists(dataDir.resolve("bootstrap.yml.broken")));
+    }
+
+    @Test
+    @DisplayName("setup replaces a broken file, keeps a copy of it, and saves work again after it")
+    void setupKeepsTheBrokenFile(@TempDir Path dataDir) throws Exception {
+        String broken = "debug true\ntoken: old\n";
+        write(dataDir, broken);
+        try (HeimdallRuntime runtime = offline(dataDir)) {
+            runtime.start();
+            runtime.applySetup(runtime.bootstrap().toBuilder()
+                    .endpoint("http://127.0.0.1:9").token("new").serverId("survival").build());
+
+            runtime.setModuleLocallyDisabled("bridge", true);
+            assertEquals("new", runtime.bootstrap().token());
+        }
+        assertEquals(broken, new String(Files.readAllBytes(
+                dataDir.resolve("bootstrap.yml.broken")), StandardCharsets.UTF_8));
     }
 
     @Test

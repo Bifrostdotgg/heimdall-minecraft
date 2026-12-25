@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -148,7 +149,10 @@ public final class BootstrapStore {
     private final HeimdallLogger logger;
     private final Path file;
 
-    /** The last failure {@link #load()} logged, so one broken file is one error per boot. */
+    /**
+     * The failure the last {@link #load()} logged, or {@code null} when it had none. Kept so one
+     * broken file is one error per boot.
+     */
     private String loggedFailure;
 
     public BootstrapStore(HeimdallLogger logger, Path file) {
@@ -190,6 +194,14 @@ public final class BootstrapStore {
             }
             return restricted();
         }
+    }
+
+    /**
+     * Why the last {@link #load()} fell back to a restricted configuration, or {@code null} when it
+     * read the file. While it is not null, what was loaded says nothing about what is in the file.
+     */
+    public synchronized String loadFailure() {
+        return loggedFailure;
     }
 
     /**
@@ -371,13 +383,17 @@ public final class BootstrapStore {
      * file. If the file on disk now says off, by either switch, that is what gets written and what
      * is returned, and the caller has to run on the returned config.
      *
+     * <p><strong>A file that cannot be read or parsed is copied to {@link #brokenCopy()}
+     * first.</strong> What it holds, credentials included, cannot be carried over, and the owner may
+     * be one typed character away from having it back. Without that copy nothing is saved.
+     *
      * <p>Synchronized with {@link #load()}, so two threads cannot interleave a read-modify-write of
      * the same file.
      *
      * @param consoleReleased whether an admin has just switched the console module back on here,
      *     which is the one save that may drop it from {@code disabledModules}
      * @return the config as written
-     * @throws IOException if the file could not be written
+     * @throws IOException if the file could not be written, or is broken and could not be copied
      */
     public synchronized BootstrapConfig save(BootstrapConfig requested, boolean consoleReleased)
             throws IOException {
@@ -389,13 +405,19 @@ public final class BootstrapStore {
         BootstrapConfig config = requested;
         if (!Files.notExists(file)) {
             boolean read = false;
+            String problem = null;
             try {
                 text = readText();
                 read = true;
                 raw = parse(text);
+                if (raw == null && !text.trim().isEmpty()) {
+                    problem = "it does not contain \"key: value\" settings";
+                }
             } catch (IOException | RuntimeException e) {
-                logger.warn("Could not " + (read ? "parse " : "read ") + file + " before saving; any "
-                        + "unknown keys in it will be lost: " + (read ? parseProblem(e) : e));
+                problem = read ? parseProblem((RuntimeException) e) : "it cannot be read: " + e;
+            }
+            if (problem != null) {
+                keepBrokenFile(problem);
             }
             if (config.remoteCommands() && !(read && allowsRemoteCommands(text, raw))) {
                 config = config.toBuilder().remoteCommands(false).build();
@@ -456,12 +478,44 @@ public final class BootstrapStore {
         return written;
     }
 
+    /** Where {@link #save} puts a file it cannot read before replacing it. */
+    public Path brokenCopy() {
+        return file.resolveSibling(file.getFileName() + ".broken");
+    }
+
+    /**
+     * Copies the file as it is, permissions included because it can hold the token. An older copy is
+     * only replaced by a complete new one.
+     */
+    private void keepBrokenFile(String problem) throws IOException {
+        Path copy = brokenCopy();
+        try {
+            Path temp = Files.createTempFile(
+                    copy.toAbsolutePath().getParent(), copy.getFileName().toString(), ".tmp");
+            try {
+                Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.COPY_ATTRIBUTES);
+                if (!Files.isRegularFile(temp)) {
+                    throw new IOException(file + " is not a file");
+                }
+                AtomicFiles.replace(temp, copy);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException | RuntimeException notCopied) {
+            throw new IOException(file + " is broken (" + problem + ") and could not be copied to "
+                    + copy + " first, so it was left as it is: " + notCopied, notCopied);
+        }
+        logger.warn(file + " is broken (" + problem + "), so none of its settings could be carried "
+                + "over by this save. The old file is kept as " + copy + ".");
+    }
+
     /**
      * The keys currently in the file that this version does not interpret.
      *
      * <p>Given what was read for this very save. A file that could not be read or parsed yields
-     * none: refusing to save because the <em>old</em> file was corrupt would leave the server unable
-     * to complete setup.
+     * none, and is kept whole by {@link #keepBrokenFile} instead: refusing to save because the
+     * <em>old</em> file was corrupt would leave the server unable to complete setup.
      */
     private Map<String, Object> unknownKeys(Map<String, Object> raw) {
         if (raw == null) {

@@ -2,6 +2,7 @@ package com.heimdall.core.admin;
 
 import com.heimdall.core.command.CommandSource;
 import com.heimdall.core.config.BootstrapConfig;
+import com.heimdall.core.config.BootstrapNotLoadedException;
 import com.heimdall.core.config.BootstrapUnreadableException;
 import com.heimdall.core.module.ModuleManager;
 import com.heimdall.core.module.ModuleState;
@@ -236,6 +237,9 @@ final class RuntimeSubcommands {
             }
             try {
                 context.runtime().setModuleLocallyDisabled(module, disable);
+            } catch (BootstrapNotLoadedException notLoaded) {
+                source.sendMessage(Msg.legacy("§c" + notLoaded.getMessage()));
+                return;
             } catch (IOException notPersisted) {
                 source.sendMessage(Msg.legacy("§cCould not write " + context.runtime().bootstrapStore().file()
                         + " (" + notPersisted.getMessage() + "), so the change would not survive a "
@@ -314,6 +318,10 @@ final class RuntimeSubcommands {
                 runtime.persist(updated);
                 source.sendMessage(Msg.legacy("§aDebug logging is now §f"
                         + (wanted.booleanValue() ? "on" : "off") + "§a, and will stay that way."));
+            } catch (BootstrapNotLoadedException notLoaded) {
+                source.sendMessage(Msg.legacy("§eDebug logging is now §f"
+                        + (wanted.booleanValue() ? "on" : "off") + "§e for this session only. "
+                        + notLoaded.getMessage()));
             } catch (IOException notPersisted) {
                 source.sendMessage(Msg.legacy("§eDebug logging is now §f"
                         + (wanted.booleanValue() ? "on" : "off")

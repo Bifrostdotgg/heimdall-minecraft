@@ -157,6 +157,11 @@ A `/hd reload` that cannot read the file changes nothing and says what is wrong.
 **starts** on a file it cannot read runs as not set up, with both switches off, and they stay off
 through a later `/hd setup`.
 
+A server that started on a broken file does not write over it. `/hd disable`, `/hd enable`,
+`/hd autoupdate` and `/hd debug` refuse to save, and say which line is wrong: fix it and run
+`/hd reload`. When a save does replace a file it cannot read (`/hd setup`, or a file broken while the
+server runs), the old one is kept next to it as `bootstrap.yml.broken`. That copy can hold the token.
+
 Turning it back on is a change you make yourself: make the file say `remoteCommands: true`, once, and run `/hd reload`
 (and `/hd enable console` if you used that switch).
 

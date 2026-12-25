@@ -1,6 +1,7 @@
 package com.heimdall.core.admin;
 
 import com.heimdall.core.command.CommandSource;
+import com.heimdall.core.config.BootstrapNotLoadedException;
 import com.heimdall.core.text.Msg;
 import com.heimdall.core.update.AutoUpdateMode;
 import com.heimdall.core.update.AutoUpdater;
@@ -233,6 +234,9 @@ final class UpdateSubcommands {
                 public void run() {
                     try {
                         updates.setAutoUpdateMode(chosen);
+                    } catch (BootstrapNotLoadedException notLoaded) {
+                        source.sendMessage(Msg.legacy("§c" + notLoaded.getMessage()));
+                        return;
                     } catch (IOException | RuntimeException notSaved) {
                         source.sendMessage(Msg.legacy("§cCould not save the mode to "
                                 + context.runtime().bootstrapStore().file() + ": "
