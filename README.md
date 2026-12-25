@@ -471,9 +471,18 @@ gets one line. An important notice repeats on join until `/hd news dismiss <id>`
 what is live for this server. Players never see any of it. `announcementsEnabled: false` in
 `bootstrap.yml` turns the feed off entirely, including the update switches.
 
-If a core ever fails to start, the server refuses logins ("This server cannot check logins right
-now") rather than letting everyone in, and tells online admins. Restart, or stage a working core and
-run `/hd swap`.
+### When a new version fails to start
+
+If the installed version cannot start after a restart, the server runs the last core that did start
+there instead, so logins keep being checked. The console and every admin who joins are told, and that
+version is never installed automatically again. Each restart tries it once more until another version
+is installed.
+
+When there is no earlier core to run (a first install, or an update that changed the shell itself),
+the server refuses logins ("This server cannot check logins right now") rather than letting everyone
+in, and tells online admins. The jar an update replaces is kept as `backup/previous.jar` in the plugin
+folder: stop the server, put it back in place of the installed jar in `plugins/`, and start again.
+You can also stage a working core and run `/hd swap`.
 
 ## Configuration
 

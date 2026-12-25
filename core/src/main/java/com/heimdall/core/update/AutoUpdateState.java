@@ -104,7 +104,7 @@ public final class AutoUpdateState {
         }
     }
 
-    /** Versions whose live swap failed; never installed automatically again. */
+    /** Versions that failed to start here; never installed automatically again. */
     public synchronized Set<String> failedVersions() {
         return Collections.unmodifiableSet(parseList(read().getProperty(FAILED, "")));
     }

@@ -197,6 +197,35 @@ public final class AutoUpdater {
     }
 
     /**
+     * The core in the installed jar could not start, and the shell started this older one in its
+     * place. Remembers the version so it is not installed automatically again, and tells admins,
+     * including each one who joins. The installed jar is left as it is: an operator may have put it
+     * there, and the next restart tries it again. Call after {@link #reconcileAtStart()}. Never
+     * throws.
+     *
+     * @param version the version that failed; blank when the installed core is the one running
+     */
+    public void installedCoreFailed(String version) {
+        if (version == null || version.trim().isEmpty()) {
+            return;
+        }
+        try {
+            String failed = Versions.normalize(version);
+            state.markFailed(failed);
+            String running = service.currentVersion();
+            String line = "Heimdall " + failed + " is installed but failed to start, so the previous "
+                    + "core " + running + " is running instead. Every restart tries " + failed
+                    + " again until another version is installed: use /" + commandLabel.get()
+                    + " update once a newer release is out, or put the " + running + " jar back in "
+                    + "plugins/. The console has the error.";
+            standingNotice = line;
+            admins.tell(line);
+        } catch (RuntimeException broken) {
+            logger.error("could not record the core that failed to start", broken);
+        }
+    }
+
+    /**
      * Called once this generation has finished starting. Only then is a live swap to it a
      * success: until here a late failure in the core's start rolls the shell back to the old core.
      * Never throws.

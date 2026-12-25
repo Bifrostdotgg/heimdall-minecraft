@@ -1,5 +1,6 @@
 package com.heimdall.core.update;
 
+import com.heimdall.shell.contract.ShellContract;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -31,7 +32,7 @@ public final class InPlaceJar {
      * The backup, under the plugin's data folder. In a folder of its own so it is never mistaken
      * for the data-folder fallback jar an operator is told to move into {@code plugins/}.
      */
-    public static final String PREVIOUS = "backup/previous.jar";
+    public static final String PREVIOUS = ShellContract.PREVIOUS_JAR;
 
     private InPlaceJar() {
     }
@@ -59,6 +60,23 @@ public final class InPlaceJar {
         Files.createDirectories(previous.toAbsolutePath().getParent());
         replaceWithCopy(ownJar, previous);
         return true;
+    }
+
+    /**
+     * {@link #backup}, for an installer that does not touch {@code ownJar} itself (the Bukkit
+     * family's update folder). A jar on disk of another version than {@code runningVersion} leaves
+     * the existing backup alone: a live swap or a fallback core is running, and the backup already
+     * holds the jar from before.
+     *
+     * @return whether a backup was made
+     */
+    public static boolean backupIfRunning(Path ownJar, Path dataDirectory, String runningVersion)
+            throws IOException {
+        String onDisk = jarVersion(ownJar);
+        if (onDisk != null && !Versions.normalize(onDisk).equals(Versions.normalize(runningVersion))) {
+            return false;
+        }
+        return backup(ownJar, dataDirectory, runningVersion);
     }
 
     /** The {@code version:} in a jar's plugin.yml, or {@code null} when it cannot be read. */

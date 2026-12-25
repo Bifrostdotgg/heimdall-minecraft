@@ -254,6 +254,183 @@ class ShellHostTest {
         assertNull(host.relays().find("fixture"), "nothing the failed core bound may survive it");
     }
 
+    /** Stops the server and starts it again with the release carrying {@code variant} installed. */
+    private ShellHost restartWith(String variant) throws Exception {
+        ShellHost.Generation last = host.currentGeneration();
+        host.shutdown();
+        if (last != null) {
+            last.loaded.closeLoader(platform.log);
+        }
+        return bootWith(variant);
+    }
+
+    private long coreFiles(String version) throws Exception {
+        try (java.util.stream.Stream<Path> files = Files.list(host.coreDirectory())) {
+            return files.filter(p -> p.getFileName().toString()
+                    .startsWith("heimdall-core-" + version + "-")).count();
+        }
+    }
+
+    @Test
+    @DisplayName("an installed core that cannot start leaves the last good core running, every restart")
+    void bootFailureFallsBackToTheLastGoodCore() throws Exception {
+        bootWith("alpha");
+
+        for (int restart = 1; restart <= 2; restart++) {
+            restartWith("failing");
+
+            assertNotNull(host.runningCore(), "restart " + restart + ": " + platform.log.lines());
+            assertEquals("1.0.0-alpha", host.runningCore().version());
+            assertSame(LoginGateHolder.State.RUNNING, host.loginGate().state());
+            assertNotNull(host.loginGate().current(), "logins are decided by the previous core");
+            List<String> journal = platform.journal();
+            assertTrue(journal.indexOf("stop 1.0.0-failing swapping=false")
+                            < journal.indexOf("start 1.0.0-alpha count=0"),
+                    "the failed core must be unwound first: " + journal);
+            assertEquals("1.0.0-failing", host.currentGeneration().context.handoff()
+                    .get(ShellContract.HANDOFF_FAILED_BOOT_CORE), "the core is told what failed");
+            assertTrue(host.lastProblem().contains("1.0.0-failing"), host.lastProblem());
+            assertEquals(1, platform.audience.alerts.size(), "admins must be told");
+            assertTrue(platform.log.errors().stream().anyMatch(
+                    line -> line.contains("previous core 1.0.0-alpha")), platform.log.lines().toString());
+        }
+
+        restartWith("beta");
+        assertEquals("1.0.0-beta", host.runningCore().version(), "a fixed release takes over");
+        assertTrue(host.currentGeneration().context.handoff().isEmpty());
+        assertEquals("", host.lastProblem());
+    }
+
+    @Test
+    @DisplayName("an installed core that cannot be loaded falls back the same way")
+    void unloadableCoreFallsBack() throws Exception {
+        bootWith("alpha");
+
+        restartWith("contradicts");
+
+        assertEquals("1.0.0-alpha", host.runningCore().version());
+        assertSame(LoginGateHolder.State.RUNNING, host.loginGate().state());
+    }
+
+    @Test
+    @DisplayName("older cores are removed only once the installed one has started")
+    void prunesAfterASuccessfulStart() throws Exception {
+        bootWith("alpha");
+        restartWith("failing");
+        assertEquals(1, coreFiles("1.0.0-alpha"));
+
+        restartWith("beta");
+
+        assertEquals(0, coreFiles("1.0.0-alpha"));
+        assertEquals(0, coreFiles("1.0.0-failing"));
+        assertEquals(1, coreFiles("1.0.0-beta"));
+    }
+
+    @Test
+    @DisplayName("a core swapped in live is what the next failed boot falls back to")
+    void fallsBackToALiveSwappedCore() throws Exception {
+        bootWith("alpha");
+        assertTrue(host.swap(jar("beta"), SwapListener.NONE).succeeded());
+
+        restartWith("failing");
+
+        assertEquals("1.0.0-beta", host.runningCore().version());
+    }
+
+    @Test
+    @DisplayName("a live core that fails at the restart falls back to the one before it")
+    void fallsBackPastTheFailedCore() throws Exception {
+        bootWith("alpha");
+        assertTrue(host.swap(jar("beta"), SwapListener.NONE).succeeded());
+        for (Path file : (Iterable<Path>) Files.list(host.coreDirectory())::iterator) {
+            if (file.getFileName().toString().startsWith("heimdall-core-1.0.0-beta-")) {
+                // The live core's file is unusable by the time it is needed.
+                Files.write(file, new byte[] {1});
+            }
+        }
+
+        restartWith("failing");
+
+        assertEquals("1.0.0-alpha", host.runningCore().version());
+    }
+
+    @Test
+    @DisplayName("a core that failed a live swap is never a fallback")
+    void aRolledBackCoreIsNotAFallback() throws Exception {
+        bootWith("alpha");
+        assertSame(SwapOutcome.Kind.ROLLED_BACK,
+                host.swap(jar("failing"), SwapListener.NONE).kind());
+
+        restartWith("contradicts");
+
+        assertEquals("1.0.0-alpha", host.runningCore().version());
+        assertFalse(platform.journal().contains("start 1.0.0-failing count=0"),
+                platform.journal().toString());
+    }
+
+    @Test
+    @DisplayName("a core that ran before and fails now is not started a second time as its own fallback")
+    void theFailedCoreIsNotItsOwnFallback() throws Exception {
+        bootWith("alpha");
+        CoreArchive.CoreJar failing = jar("failing");
+        new LastGoodCores(host.coreDirectory(), platform.log).booted(
+                failing.path(), failing.identity());
+
+        restartWith("failing");
+
+        assertNull(host.runningCore());
+        assertEquals(1, platform.journal().stream()
+                .filter(line -> line.startsWith("start 1.0.0-failing")).count(),
+                platform.journal().toString());
+    }
+
+    @Test
+    @DisplayName("a previous core whose file changed is not run, and logins stay refused")
+    void changedPreviousCoreIsNotRun() throws Exception {
+        bootWith("alpha");
+        ShellHost.Generation last = host.currentGeneration();
+        Path file = last.loaded.jar();
+        host.shutdown();
+        last.loaded.closeLoader(platform.log);
+        Files.copy(Fixtures.core("beta"), file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Path previousJar = data.resolve(ShellContract.PREVIOUS_JAR);
+        Files.createDirectories(previousJar.getParent());
+        Files.write(previousJar, new byte[] {1});
+
+        bootWith("failing");
+
+        assertNull(host.runningCore());
+        assertSame(LoginGateHolder.State.DOWN, host.loginGate().state());
+        assertTrue(host.lastProblem().contains(previousJar.toString()),
+                "the way back must be named: " + host.lastProblem());
+    }
+
+    @Test
+    @DisplayName("a previous core built for another shell contract is not run")
+    void otherContractIsNotAFallback() throws Exception {
+        bootWith("alpha");
+        CoreArchive.CoreJar next = jar("nextcontract");
+        new LastGoodCores(host.coreDirectory(), platform.log).started(next.path(), next.identity());
+
+        restartWith("failing");
+
+        assertEquals("1.0.0-alpha", host.runningCore().version(), "the next candidate is used");
+    }
+
+    @Test
+    @DisplayName("a damaged record is no fallback and no crash")
+    void damagedRecord() throws Exception {
+        bootWith("alpha");
+        Files.write(host.coreDirectory().resolve(LastGoodCores.FILE),
+                "file.0=../../elsewhere.jar\nsha256.0=zz\nfile.1=\n".getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+
+        restartWith("failing");
+
+        assertNull(host.runningCore());
+        assertSame(LoginGateHolder.State.DOWN, host.loginGate().state());
+    }
+
     @Test
     @DisplayName("the sweep removes what a core left behind its back, and the shell closes its leftovers")
     void sweepAfterALeakyCore() throws Exception {

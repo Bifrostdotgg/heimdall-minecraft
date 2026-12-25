@@ -840,6 +840,34 @@ class AutoUpdaterTest {
         }
 
         @Test
+        @DisplayName("an installed core that failed at boot is remembered, reported and not retried")
+        void installedCoreFailed() {
+            published.set(release("3.1.0", SHA, TWO_DAYS_AGO));
+            UpdateService started = service(CURRENT);
+            AutoUpdater auto = auto(started);
+
+            auto.reconcileAtStart();
+            auto.installedCoreFailed("");
+            assertTrue(told.isEmpty(), told.toString());
+            assertTrue(state().failedVersions().isEmpty());
+
+            auto.installedCoreFailed("3.1.0");
+
+            assertTrue(state().hasFailed("3.1.0"));
+            assertTrue(told.get(0).contains("3.1.0 is installed but failed to start"), told.toString());
+            assertTrue(auto.joinNotice(false).contains(CURRENT), "admins who join later are told too");
+            assertEquals(0, installer.reverts.get(), "the installed jar may be the operator's own");
+            started.checkNow();
+            auto.afterCheck();
+            assertEquals(0, installer.calls.get());
+
+            published.set(release("3.1.1", SHA, TWO_DAYS_AGO));
+            started.checkNow();
+            auto.afterCheck();
+            assertEquals(1, installer.calls.get(), "a later release still goes in by itself");
+        }
+
+        @Test
         @DisplayName("with no backup to restore, admins are told to check before restarting")
         void rollbackWithoutRevert() throws IOException {
             installer.canRevert = false;

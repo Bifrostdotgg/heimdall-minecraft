@@ -87,6 +87,20 @@ public final class ShellContract {
     /** {@link #EMBEDDED_CORE_PROPERTIES} key for the contract the nested core was built against. */
     public static final String PROPERTY_CONTRACT = "contract";
 
+    /**
+     * {@link ShellContext#handoff()} key, set by the shell itself at server start and only when the
+     * core in the installed jar could not run and this older core was started in its place: the
+     * version of the core that failed, a {@code String}. A core that does not know the key ignores
+     * it, so adding it needed no new contract number.
+     */
+    public static final String HANDOFF_FAILED_BOOT_CORE = "shell.failedBootCore";
+
+    /**
+     * Where an installer keeps the plugin jar an update is about to replace, under the plugin's data
+     * folder. The shell names it to the operator when no core can start.
+     */
+    public static final String PREVIOUS_JAR = "backup/previous.jar";
+
     private ShellContract() {
     }
 }

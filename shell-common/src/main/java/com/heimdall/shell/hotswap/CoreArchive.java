@@ -307,8 +307,8 @@ public final class CoreArchive {
     /**
      * Deletes every {@code heimdall-core-*.jar} in {@code coreDir} except {@code keep}.
      *
-     * <p>Only ever called at server start, when no core classloader has a file open. Best effort: a
-     * file that cannot be deleted is left for the next start.
+     * <p>Only ever called at server start, once the core being kept is running. Best effort: a file
+     * that cannot be deleted is left for the next start.
      *
      * @return how many files were removed
      */
@@ -356,6 +356,12 @@ public final class CoreArchive {
                 + ".jar";
     }
 
+    /** Whether {@code name} has the shape {@link #fileName} produces, with no path in it. */
+    static boolean isCoreFileName(String name) {
+        return name.startsWith(FILE_PREFIX) && name.endsWith(".jar")
+                && name.indexOf('/') < 0 && name.indexOf('\\') < 0;
+    }
+
     private static String serviceEntry(JarFile file) throws IOException {
         ZipEntry entry = file.getEntry(ShellContract.SERVICE_ENTRY);
         if (entry == null) {
@@ -378,7 +384,7 @@ public final class CoreArchive {
         }
     }
 
-    private static void moveIntoPlace(Path part, Path target) throws IOException {
+    static void moveIntoPlace(Path part, Path target) throws IOException {
         try {
             Files.move(part, target, StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);

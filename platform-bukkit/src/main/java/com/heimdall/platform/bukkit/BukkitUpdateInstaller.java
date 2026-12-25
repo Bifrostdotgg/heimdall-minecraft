@@ -1,7 +1,9 @@
 package com.heimdall.platform.bukkit;
 
+import com.heimdall.core.BuildConstants;
 import com.heimdall.core.http.model.PluginRelease;
 import com.heimdall.core.log.HeimdallLogger;
+import com.heimdall.core.update.InPlaceJar;
 import com.heimdall.core.update.InstallOutcome;
 import com.heimdall.core.update.UpdateDownloader;
 import com.heimdall.core.update.UpdateInstaller;
@@ -49,6 +51,9 @@ final class BukkitUpdateInstaller implements UpdateInstaller {
     /** The plugin directory — {@code plugins/} — which is where the update folder goes. */
     private final File pluginsDirectory;
 
+    /** The plugin's data directory, where the jar an update replaces is kept. */
+    private final File dataFolder;
+
     /**
      * @param runningJar this plugin's jar file, from {@code JavaPlugin.getFile()}. The only thing
      *     that knows the name the server will match against.
@@ -57,6 +62,7 @@ final class BukkitUpdateInstaller implements UpdateInstaller {
     BukkitUpdateInstaller(HeimdallLogger logger, File runningJar, File dataFolder) {
         this.logger = logger;
         this.runningJar = runningJar;
+        this.dataFolder = dataFolder;
         this.pluginsDirectory = dataFolder == null ? null : dataFolder.getParentFile();
     }
 
@@ -78,11 +84,27 @@ final class BukkitUpdateInstaller implements UpdateInstaller {
         File updateFolder = new File(pluginsDirectory, UPDATE_FOLDER);
         File target = new File(updateFolder, runningJar.getName());
         long bytes = downloader.download(release.downloadUrl(), target, release.sha256());
+        keepRunningJar();
         logger.info("staged " + bytes + " bytes at " + target
                 + "; the server will apply it on its next start");
         return InstallOutcome.installed(target.toPath(),
                 "Downloaded " + release.version() + " to plugins/" + UPDATE_FOLDER + "/"
                         + runningJar.getName() + " — restart the server to apply it.");
+    }
+
+    /**
+     * Keeps a copy of the running jar, which the server overwrites at its next start. It is the way
+     * back when the new release changed the shell and will not start, so no earlier core fits it.
+     * Best effort: the update goes ahead without one.
+     */
+    private void keepRunningJar() {
+        try {
+            InPlaceJar.backupIfRunning(
+                    runningJar.toPath(), dataFolder.toPath(), BuildConstants.VERSION);
+        } catch (IOException noBackup) {
+            logger.warn("could not keep a copy of the running jar before the update replaces it: "
+                    + noBackup.getMessage());
+        }
     }
 
     /**

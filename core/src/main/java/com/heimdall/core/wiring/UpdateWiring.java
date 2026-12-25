@@ -127,6 +127,7 @@ public final class UpdateWiring {
         // Before the first check: an attempt an earlier core made is answered first, so a version
         // that just failed to start is already on the failed list when the check finds it again.
         auto.reconcileAtStart();
+        auto.installedCoreFailed(runtime.failedBootCore());
         auto.remindAtStart();
 
         List<Registration> handles = new ArrayList<Registration>();

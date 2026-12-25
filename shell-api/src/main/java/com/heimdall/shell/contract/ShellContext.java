@@ -83,8 +83,9 @@ public interface ShellContext {
     Registration track(Registration registration);
 
     /**
-     * What the previous generation handed over when it stopped for this swap; empty at server start
-     * and after a generation that left nothing. Unmodifiable, plain JDK values only (see
+     * What the previous generation handed over when it stopped for this swap; empty after a
+     * generation that left nothing, and at server start except for
+     * {@link ShellContract#HANDOFF_FAILED_BOOT_CORE}. Unmodifiable, plain JDK values only (see
      * {@link Handoff}).
      */
     Map<String, Object> handoff();

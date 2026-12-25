@@ -34,6 +34,7 @@ import com.heimdall.core.tunnel.TunnelClient;
 import com.heimdall.core.tunnel.TunnelSettings;
 import com.heimdall.core.util.Registration;
 import com.heimdall.core.util.Strings;
+import com.heimdall.shell.contract.ShellContract;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -205,8 +206,8 @@ public final class HeimdallRuntime implements AutoCloseable {
     private final List<Registration> registrations = new ArrayList<Registration>();
 
     /**
-     * What the previous core generation handed over in a hot swap (departure D87); empty at server
-     * start. Plain JDK values only, read once in {@link #start()}.
+     * What the previous core generation handed over in a hot swap (departure D87). At server start
+     * it holds at most what the shell put there; see {@link #failedBootCore()}. Plain JDK values only.
      */
     private final Map<String, Object> handoff;
 
@@ -1187,6 +1188,15 @@ public final class HeimdallRuntime implements AutoCloseable {
             out.put(LinkDiscordCommand.HANDOFF_KEY, link.exportCooldowns());
         }
         return out;
+    }
+
+    /**
+     * The version of the installed core that could not start, when the shell started this older one
+     * in its place; empty on every ordinary start.
+     */
+    public String failedBootCore() {
+        Object version = handoff.get(ShellContract.HANDOFF_FAILED_BOOT_CORE);
+        return version instanceof String ? ((String) version).trim() : "";
     }
 
     /**

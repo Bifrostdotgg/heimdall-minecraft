@@ -36,7 +36,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * {@code <data>/core/} under a content-addressed name, checked against the hash the build recorded,
  * and loaded from there. A core swapped in live is therefore a property of this process only, and a
  * restart returns to whatever the installed jar carries. The updater keeps the two in step by staging
- * the whole release for the restart as well as swapping its core in (departure D87).
+ * the whole release for the restart as well as swapping its core in (departure D87). Only when the
+ * installed core cannot run is the last one that did started instead (see {@link LastGoodCores}).
  *
  * <h2>The swap, in order</h2>
  *
@@ -103,6 +104,9 @@ public final class ShellHost {
     private final RelayTable relays;
     private final LoginGateHolder gates;
 
+    /** The cores that started here before. Used only under {@link #transition}. */
+    private final LastGoodCores lastGood;
+
     /**
      * Held for a whole transition (boot, swap, shutdown), so two can never interleave. A lock
      * rather than a monitor so shutdown can wait for it with a bound.
@@ -152,6 +156,7 @@ public final class ShellHost {
         this.tunnel = new ShellTunnel(log, this.shellVersion);
         this.punishments = new ShellPunishments(log);
         this.gates = gates == null ? new LoginGateHolder(log) : gates;
+        this.lastGood = new LastGoodCores(coreDirectory(), log);
         this.relays = new RelayTable(platform.commands(), platform.audience(), log,
                 new RelayTable.State() {
                     @Override
@@ -288,8 +293,9 @@ public final class ShellHost {
     /**
      * Publishes the tunnel and the punishment queries, then extracts, loads and starts the core this jar carries.
      *
-     * <p>Never throws. A core that cannot be read, loaded or started is reported, and the shell runs
-     * on with no core.
+     * <p>Never throws. When that core cannot be read, loaded or started, the last core that ran here
+     * is started in its place and admins are told; with none that fits, the shell runs on with no
+     * core and logins are refused. Older cores are deleted only once the installed one is running.
      *
      * @return whether a core is now running
      */
@@ -306,41 +312,111 @@ public final class ShellHost {
             } catch (Throwable failed) {
                 log.warn("could not publish the HeimdallPunishments service: " + failed);
             }
-            CoreArchive.CoreJar jar;
+            String failedVersion = "";
+            String failedSha = "";
+            String why;
+            Throwable cause = null;
             try {
                 CoreArchive.Embedded embedded = readOwnCore();
-                Path written = CoreArchive.materialise(embedded, coreDirectory());
-                jar = CoreArchive.describe(written);
-                CoreArchive.prune(coreDirectory(),
-                        Collections.singleton(written.toAbsolutePath().normalize()), log);
+                failedVersion = embedded.version();
+                failedSha = embedded.sha256();
+                CoreArchive.CoreJar jar = CoreArchive.describe(
+                        CoreArchive.materialise(embedded, coreDirectory()));
+                LoadedCore loaded = null;
+                try {
+                    loaded = CoreLoader.load(jar, platform.shellLoader(), ShellContract.VERSION);
+                    why = "Heimdall's core " + loaded.identity() + " failed to start; see the error "
+                            + "above";
+                } catch (CoreArchiveException refused) {
+                    why = "Heimdall's core could not be loaded: " + refused.getMessage();
+                    cause = refused.getCause();
+                }
+                if (loaded != null) {
+                    if (bootInto(loaded, Collections.<String, Object>emptyMap())) {
+                        lastProblem = "";
+                        // Only now: until the installed core runs, the one before it is the way back.
+                        lastGood.booted(loaded.jar(), loaded.identity());
+                        return true;
+                    }
+                    sweep(loaded);
+                    closeLater(loaded);
+                }
             } catch (CoreArchiveException unusable) {
-                noCore("Heimdall's core could not be read from the plugin jar: "
-                        + unusable.getMessage(), null);
-                return false;
+                why = "Heimdall's core could not be read from the plugin jar: "
+                        + unusable.getMessage();
             }
-            LoadedCore loaded;
-            try {
-                loaded = CoreLoader.load(jar, platform.shellLoader(), ShellContract.VERSION);
-            } catch (CoreArchiveException refused) {
-                noCore("Heimdall's core could not be loaded: " + refused.getMessage(),
-                        refused.getCause());
-                return false;
+            if (bootPrevious(why, cause, failedVersion, failedSha)) {
+                return true;
             }
-            Generation started = start(loaded, Collections.<String, Object>emptyMap());
-            if (started == null) {
-                noCore("Heimdall's core " + loaded.identity() + " failed to start; see the error "
-                        + "above", null);
-                return false;
-            }
-            current = started;
-            lastProblem = "";
-            gates.state(LoginGateHolder.State.RUNNING);
-            log.info("core " + loaded.identity() + " running (shell " + shellVersion
-                    + ", contract " + ShellContract.VERSION + ")");
-            return true;
+            noCore(why + previousJarHint(), cause);
+            return false;
         } finally {
             transition.unlock();
         }
+    }
+
+    /** Starts {@code loaded} at boot and opens the login gate; false if it failed and is unwound. */
+    private boolean bootInto(LoadedCore loaded, Map<String, Object> handoff) {
+        Generation started = start(loaded, handoff);
+        if (started == null) {
+            return false;
+        }
+        current = started;
+        gates.state(LoginGateHolder.State.RUNNING);
+        log.info("core " + loaded.identity() + " running (shell " + shellVersion
+                + ", contract " + ShellContract.VERSION + ")");
+        return true;
+    }
+
+    /**
+     * The installed core cannot run: starts the last core that did run here instead, if one is still
+     * on disk and fits this shell. The installed jar is left alone, so the next start tries it again.
+     *
+     * @param why what went wrong with the installed core
+     * @param failedVersion its version, or empty when even that could not be read
+     * @param failedSha its hash, likewise; a core that ran before and fails now is not its own way back
+     */
+    private boolean bootPrevious(
+            String why, Throwable cause, String failedVersion, String failedSha) {
+        for (CoreArchive.CoreJar previous : lastGood.candidates()) {
+            if (previous.identity().sha256().equals(failedSha)) {
+                continue;
+            }
+            LoadedCore loaded;
+            try {
+                loaded = CoreLoader.load(previous, platform.shellLoader(), ShellContract.VERSION);
+            } catch (CoreArchiveException refused) {
+                log.warn("the previous core cannot be used: " + refused.getMessage());
+                continue;
+            }
+            log.warn(why + ". Starting the previous core " + loaded.identity() + " instead");
+            Map<String, Object> handoff = failedVersion.isEmpty()
+                    ? Collections.<String, Object>emptyMap()
+                    : Collections.<String, Object>singletonMap(
+                            ShellContract.HANDOFF_FAILED_BOOT_CORE, failedVersion);
+            if (!bootInto(loaded, handoff)) {
+                sweep(loaded);
+                closeLater(loaded);
+                continue;
+            }
+            lastProblem = why;
+            log.error(why + ". The previous core " + loaded.identity() + " is running instead, and "
+                    + "logins are checked as usual. The next restart tries the installed version "
+                    + "again; install a fixed release, or put the previous plugin jar back.", cause);
+            alert("§4[Heimdall] §cThe installed version failed to start. The previous core §f"
+                    + loaded.identity().version() + "§c is running instead. Check the server log.");
+            return true;
+        }
+        return false;
+    }
+
+    /** Where the plugin jar from before the last update is, when an installer kept one. */
+    private String previousJarHint() {
+        Path previous = platform.dataDirectory().resolve(ShellContract.PREVIOUS_JAR);
+        return Files.isRegularFile(previous)
+                ? " (the plugin jar from before the last update is kept at " + previous
+                        + "; to go back, stop the server and put it in place of the installed one)"
+                : "";
     }
 
     /**
@@ -656,6 +732,7 @@ public final class ShellHost {
                     current = started;
                     lastProblem = "";
                     gates.state(LoginGateHolder.State.RUNNING);
+                    lastGood.started(incoming.jar(), incoming.identity());
                     if (outgoing != null) {
                         closeLater(outgoing.loaded);
                     }
@@ -761,11 +838,14 @@ public final class ShellHost {
         gates.state(LoginGateHolder.State.DOWN);
         log.error(why + ". Heimdall is not running, and logins are refused until a core starts: "
                 + "stage a core and run /" + platform.adminLabel() + " swap, or restart.", cause);
+        alert("§4[Heimdall] §cNo core is running, so every login is being refused. "
+                + "Check the server log, then run §f/" + platform.adminLabel() + " status§c.");
+    }
+
+    /** Tells every online admin. Never throws. */
+    private void alert(String line) {
         try {
-            platform.audience().alertOnline(ShellMessages.ADMIN_PERMISSION,
-                    "§4[Heimdall] §cNo core is running, so every login is being refused. "
-                            + "Check the server log, then run §f/" + platform.adminLabel()
-                            + " status§c.");
+            platform.audience().alertOnline(ShellMessages.ADMIN_PERMISSION, line);
         } catch (Throwable unavailable) {
             // The console line above is the alert that matters.
         }

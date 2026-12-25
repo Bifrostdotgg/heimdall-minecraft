@@ -2253,9 +2253,22 @@ that ships. Once a shell has shipped, a change like that needs a bump.
 The shell reads the core out of the jar the platform loaded (through a fresh `JarFile`, never the
 shell's own classloader), checks it against the recorded hash, writes it to
 `plugins/Heimdall/core/heimdall-core-<version>-<sha12>.jar` (Velocity: `plugins/heimdall/core/`),
-deletes older cores from that folder, and loads it. Core files are content-addressed so a write never
-touches a jar a live classloader has open, which on Windows would fail outright. A core that cannot
-be read, loaded or started is reported, and the shell runs on with no core.
+and loads it. Core files are content-addressed so a write never touches a jar a live classloader has
+open, which on Windows would fail outright.
+
+**A core that cannot be read, loaded or started falls back to the last one that ran** (new after
+3.1.0). `core/last-good.properties` names the cores that actually started here, by file and SHA-256:
+the installed core after a successful boot, plus a core swapped in live since, two at most. The shell
+starts the newest that is still the recorded file, was built for this shell's contract and is not the
+core that just failed, and tells the console and online admins. It hands that core the failed version
+under `ShellContract.HANDOFF_FAILED_BOOT_CORE`, so the automatic updater records it as failed (D94)
+and admins who join later are told. The installed jar is left alone, so every restart tries it again.
+Older cores are deleted only after the installed one has started. The key needed no contract bump: a
+core that does not know it ignores it.
+
+With no core to fall back to, the shell runs on with none and logins are refused. That is always the
+case when the release changed the contract, since no earlier core fits the new shell, so all three
+installers keep the plugin jar they replace as `backup/previous.jar` and the shell names its path.
 
 At server stop the shell stops the core but deliberately does not close its classloader: a callback
 still finishing on a library thread would otherwise become a `NoClassDefFoundError` trace in the
@@ -2367,8 +2380,8 @@ login listener at enable, before any core runs, at exactly the priority the core
 - **A core is starting or a swap is running:** the login waits up to five seconds for the next
   core's gate, then is refused with *"Server is updating, try again in a moment"*. Every platform's
   own login timeout is far longer, so the wait never costs a connection by itself.
-- **No core is running** (the core could not start at all, or a swap and its rollback both failed):
-  every login is refused at once with *"This server cannot check logins right now. Please try again
+- **No core is running** (neither the installed core nor an earlier one could start, or a swap and
+  its rollback both failed): every login is refused at once with *"This server cannot check logins right now. Please try again
   later."*, until a core runs again. Entering this state is an error on the console and a message
   to every online player holding `heimdall.admin`, because from here somebody has to act: stage a
   good core and run `/hd swap`, or restart.
