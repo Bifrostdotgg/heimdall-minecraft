@@ -518,7 +518,8 @@ is installed.
 When there is no earlier core to run (a first install, or an update that changed the shell itself),
 the server refuses logins ("This server cannot check logins right now") rather than letting everyone
 in, and tells online admins. The jar an update replaces is kept as `backup/previous.jar` in the plugin
-folder: stop the server, put it back in place of the installed jar in `plugins/`, and start again.
+folder, unless that jar is the one that would not start: then the copy from before it stays. To use
+it, stop the server, put it back in place of the installed jar in `plugins/`, and start again.
 You can also stage a working core and run `/hd swap`.
 
 ## Configuration

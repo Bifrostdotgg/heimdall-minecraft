@@ -38,45 +38,34 @@ public final class InPlaceJar {
     }
 
     /**
-     * Copies {@code ownJar} to {@code <dataDirectory>/backup/previous.jar}, replacing an older
-     * backup, but only when the jar on disk is {@code runningVersion}. A jar that says it is another
-     * version (one a rolled-back swap left behind, say) is not what is running, so it gets no backup
-     * and an undo answers false rather than restoring it.
+     * Copies {@code ownJar} to {@code <dataDirectory>/backup/previous.jar}, but only when the jar on
+     * disk is {@code runningVersion}. A jar of another version is not what is running: a live swap or
+     * a fallback core is, and the backup already holds the jar from before.
+     *
+     * <p>An existing backup is only ever replaced by a complete new one. When this makes none, for
+     * whatever reason, the old one stays for an admin to use, and {@link #restore} checks it is the
+     * running version before an automatic undo does.
      *
      * @return whether a backup was made
      */
-    public static boolean backup(Path ownJar, Path dataDirectory, String runningVersion)
+    public static boolean backupIfRunning(Path ownJar, Path dataDirectory, String runningVersion)
             throws IOException {
-        Path previous = dataDirectory.resolve(PREVIOUS);
-        // First, so a copy that fails leaves no backup at all rather than an older one that a
-        // revert would restore over a newer jar.
-        Files.deleteIfExists(previous);
-        String onDisk = jarVersion(ownJar);
-        // A jar with no readable plugin.yml cannot be checked; every release jar has one, so this
-        // is only ever a test stand-in.
-        if (onDisk != null && !Versions.normalize(onDisk).equals(Versions.normalize(runningVersion))) {
+        if (isAnotherVersion(ownJar, runningVersion)) {
             return false;
         }
+        Path previous = dataDirectory.resolve(PREVIOUS);
         Files.createDirectories(previous.toAbsolutePath().getParent());
         replaceWithCopy(ownJar, previous);
         return true;
     }
 
     /**
-     * {@link #backup}, for an installer that does not touch {@code ownJar} itself (the Bukkit
-     * family's update folder). A jar on disk of another version than {@code runningVersion} leaves
-     * the existing backup alone: a live swap or a fallback core is running, and the backup already
-     * holds the jar from before.
-     *
-     * @return whether a backup was made
+     * Whether a jar says it is some other version. One with no readable plugin.yml cannot be
+     * checked; every release jar has one, so that is only ever a test stand-in.
      */
-    public static boolean backupIfRunning(Path ownJar, Path dataDirectory, String runningVersion)
-            throws IOException {
-        String onDisk = jarVersion(ownJar);
-        if (onDisk != null && !Versions.normalize(onDisk).equals(Versions.normalize(runningVersion))) {
-            return false;
-        }
-        return backup(ownJar, dataDirectory, runningVersion);
+    private static boolean isAnotherVersion(Path jar, String version) {
+        String found = jarVersion(jar);
+        return found != null && !Versions.normalize(found).equals(Versions.normalize(version));
     }
 
     /** The {@code version:} in a jar's plugin.yml, or {@code null} when it cannot be read. */
@@ -117,15 +106,16 @@ public final class InPlaceJar {
      * </ul>
      *
      * @return whether the restart will load what the backup holds (or the untouched jar); false when
-     *     the running jar was replaced and there is no backup to restore
+     *     the running jar was replaced and there is no backup of {@code runningVersion} to restore
      */
-    public static boolean restore(Path target, Path ownJar, Path dataDirectory) throws IOException {
+    public static boolean restore(Path target, Path ownJar, Path dataDirectory, String runningVersion)
+            throws IOException {
         if (target == null) {
             return false;
         }
         if (ownJar != null && sameFile(target, ownJar)) {
             Path previous = dataDirectory.resolve(PREVIOUS);
-            if (!Files.isRegularFile(previous)) {
+            if (!Files.isRegularFile(previous) || isAnotherVersion(previous, runningVersion)) {
                 return false;
             }
             replaceWithCopy(previous, ownJar);

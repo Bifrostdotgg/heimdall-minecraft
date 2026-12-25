@@ -2,6 +2,7 @@ package com.heimdall.core.update;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -29,10 +30,10 @@ class InPlaceJarTest {
         Path data = plugins.resolve("Heimdall");
         Path own = plugins.resolve("heimdall.jar");
         Files.write(own, bytes("old"));
-        InPlaceJar.backup(own, data, "3.0.3");
+        InPlaceJar.backupIfRunning(own, data, "3.0.3");
         Files.write(own, bytes("new"));
 
-        assertTrue(InPlaceJar.restore(own, own, data));
+        assertTrue(InPlaceJar.restore(own, own, data, "3.0.3"));
         assertArrayEquals(bytes("old"), Files.readAllBytes(own));
         assertTrue(Files.isRegularFile(data.resolve(InPlaceJar.PREVIOUS)));
     }
@@ -42,7 +43,7 @@ class InPlaceJarTest {
     void noBackup() throws Exception {
         Path own = dir.resolve("heimdall.jar");
         Files.write(own, bytes("new"));
-        assertFalse(InPlaceJar.restore(own, own, dir.resolve("data")));
+        assertFalse(InPlaceJar.restore(own, own, dir.resolve("data"), "3.0.3"));
         assertArrayEquals(bytes("new"), Files.readAllBytes(own));
     }
 
@@ -51,9 +52,9 @@ class InPlaceJarTest {
     void deletesFallback() throws Exception {
         Path fallback = dir.resolve("heimdall-3.1.0.jar");
         Files.write(fallback, bytes("new"));
-        assertTrue(InPlaceJar.restore(fallback, dir.resolve("heimdall.jar"), dir));
+        assertTrue(InPlaceJar.restore(fallback, dir.resolve("heimdall.jar"), dir, "3.0.3"));
         assertFalse(Files.exists(fallback));
-        assertFalse(InPlaceJar.restore(null, null, dir));
+        assertFalse(InPlaceJar.restore(null, null, dir, "3.0.3"));
     }
 
     @Test
@@ -61,24 +62,21 @@ class InPlaceJarTest {
     void refusesOtherPaths() throws Exception {
         Path elsewhere = dir.resolve("config.yml");
         Files.write(elsewhere, bytes("keep"));
-        assertFalse(InPlaceJar.restore(elsewhere, dir.resolve("heimdall.jar"), dir.resolve("data")));
+        assertFalse(InPlaceJar.restore(elsewhere, dir.resolve("heimdall.jar"), dir.resolve("data"), "3.0.3"));
         assertTrue(Files.exists(elsewhere));
     }
 
     @Test
-    @DisplayName("a backup that fails leaves no older backup behind")
-    void failedBackupClearsTheOldOne() throws Exception {
+    @DisplayName("a backup that fails leaves the older one whole")
+    void failedBackupKeepsTheOldOne() throws Exception {
         Path own = dir.resolve("heimdall.jar");
         Path data = dir.resolve("data");
         Files.write(own, bytes("old"));
-        InPlaceJar.backup(own, data, "3.0.3");
+        InPlaceJar.backupIfRunning(own, data, "3.0.3");
         Files.delete(own);
-        try {
-            InPlaceJar.backup(own, data, "3.0.3");
-        } catch (java.io.IOException expected) {
-            // the copy has nothing to read
-        }
-        assertFalse(Files.exists(data.resolve(InPlaceJar.PREVIOUS)));
+        assertThrows(java.io.IOException.class,
+                () -> InPlaceJar.backupIfRunning(own, data, "3.0.3"));
+        assertArrayEquals(bytes("old"), Files.readAllBytes(data.resolve(InPlaceJar.PREVIOUS)));
     }
 
     private static void pluginJar(Path jar, String version) throws Exception {
@@ -96,13 +94,17 @@ class InPlaceJarTest {
         Path data = plugins.resolve("Heimdall");
         Path own = plugins.resolve("heimdall.jar");
         pluginJar(own, "3.0.3");
-        assertTrue(InPlaceJar.backup(own, data, "v3.0.3"));
+        assertTrue(InPlaceJar.backupIfRunning(own, data, "v3.0.3"));
         assertTrue(Files.isRegularFile(data.resolve(InPlaceJar.PREVIOUS)));
 
         // A rolled-back swap left 3.1.0 on disk while 3.0.3 runs.
+        byte[] kept = Files.readAllBytes(data.resolve(InPlaceJar.PREVIOUS));
         pluginJar(own, "3.1.0");
-        assertFalse(InPlaceJar.backup(own, data, "3.0.3"));
-        assertFalse(Files.exists(data.resolve(InPlaceJar.PREVIOUS)));
-        assertFalse(InPlaceJar.restore(own, own, data), "no backup, so the undo says so");
+        assertFalse(InPlaceJar.backupIfRunning(own, data, "3.0.3"));
+        assertArrayEquals(kept, Files.readAllBytes(data.resolve(InPlaceJar.PREVIOUS)));
+
+        assertFalse(InPlaceJar.restore(own, own, data, "3.0.4"), "not what is running");
+        assertTrue(InPlaceJar.restore(own, own, data, "3.0.3"));
+        assertArrayEquals(kept, Files.readAllBytes(own));
     }
 }

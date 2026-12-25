@@ -71,9 +71,10 @@ final class VelocityUpdateInstaller implements UpdateInstaller {
                 if (!replaced) {
                     try {
                         String running = BuildConstants.VERSION;
-                        if (!InPlaceJar.backup(ownJar.toPath(), dataDirectory, running)) {
+                        if (!InPlaceJar.backupIfRunning(ownJar.toPath(), dataDirectory, running)) {
                             logger.warn("the jar in plugins/ is not the running " + running
-                                    + ", so no copy of it is kept; an undo will not be possible");
+                                    + ", so it is not copied; any earlier " + InPlaceJar.PREVIOUS
+                                    + " is kept as it is");
                         }
                     } catch (IOException noBackup) {
                         logger.warn("could not keep a copy of the running jar before replacing it: "
@@ -113,7 +114,8 @@ final class VelocityUpdateInstaller implements UpdateInstaller {
     @Override
     public boolean revert(Path target) throws IOException {
         File ownJar = resolveOwnJar();
-        return InPlaceJar.restore(target, ownJar == null ? null : ownJar.toPath(), dataDirectory);
+        return InPlaceJar.restore(target, ownJar == null ? null : ownJar.toPath(), dataDirectory,
+                BuildConstants.VERSION);
     }
 
     /**

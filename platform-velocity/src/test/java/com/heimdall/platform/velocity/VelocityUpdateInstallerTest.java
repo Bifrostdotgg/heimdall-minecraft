@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.heimdall.core.BuildConstants;
 import com.heimdall.core.http.model.PluginRelease;
 import com.heimdall.core.log.LogLevel;
 import com.heimdall.core.log.RecordingLogger;
@@ -185,5 +186,50 @@ class VelocityUpdateInstallerTest {
         assertFalse(Files.exists(dataDirectory.resolve(InPlaceJar.PREVIOUS)));
         assertFalse(installer.revert(ownJar));
         assertTrue(logger.logged(LogLevel.WARN, "not the running"), logger.records().toString());
+    }
+
+    /** What a release jar carries that says which version it is. */
+    private static byte[] jarOf(String version) throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(bytes)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("plugin.yml"));
+            zip.write(("name: Heimdall\nversion: " + version + "\n").getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
+    @Test
+    @DisplayName("an update installed while a fallback core runs keeps the existing backup")
+    void existingBackupSurvivesAnInstallOverAnotherVersion() throws Exception {
+        Path previous = dataDirectory.resolve(InPlaceJar.PREVIOUS);
+        Files.createDirectories(previous.getParent());
+        byte[] running = jarOf(BuildConstants.VERSION);
+        Files.write(previous, running);
+        Files.write(ownJar, jarOf("99.0.0"));
+
+        UpdateDownloader downloader = new UpdateDownloader(logger, JarServer.loopbackPolicy());
+        installer.install(release(server.url("/heimdall.jar"), JarServer.sha256(JAR)), downloader);
+
+        assertArrayEquals(running, Files.readAllBytes(previous));
+        assertTrue(installer.revert(ownJar), "it is the running version, so an undo may use it");
+        assertArrayEquals(running, Files.readAllBytes(ownJar));
+    }
+
+    @Test
+    @DisplayName("an undo does not install a kept backup of some other version")
+    void olderBackupIsNotUsedForAnUndo() throws Exception {
+        Path previous = dataDirectory.resolve(InPlaceJar.PREVIOUS);
+        Files.createDirectories(previous.getParent());
+        byte[] older = jarOf("0.0.1");
+        Files.write(previous, older);
+        Files.write(ownJar, jarOf("99.0.0"));
+
+        UpdateDownloader downloader = new UpdateDownloader(logger, JarServer.loopbackPolicy());
+        installer.install(release(server.url("/heimdall.jar"), JarServer.sha256(JAR)), downloader);
+
+        assertFalse(installer.revert(ownJar));
+        assertArrayEquals(JAR, Files.readAllBytes(ownJar));
+        assertArrayEquals(older, Files.readAllBytes(previous));
     }
 }
